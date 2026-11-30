@@ -55,6 +55,56 @@ runSuite("scoping", async ({ baseUrl, results: r, c }) => {
       "and no grant to anon or authenticated, so it stays unreachable even if RLS is ever turned off again",
       ledger?.grants);
 
+    // ================================================================
+    // ...AND NO BROWSER SESSION CAN WRITE TO ANY OF THEM
+    // ================================================================
+    //
+    // RLS being ON was never the whole question, and asking only that is how
+    // this went unseen for three months: `rls_coverage_gaps` was 0 throughout
+    // while 70 write policies sat on 28 tables, each authorised on MEMBERSHIP
+    // rather than on role, with Supabase's default grants underneath them.
+    //
+    // The schema predates Go as the trust boundary. The client write paths
+    // were deleted; the grants and policies that had backed them were not.
+    // `workshop_members` was fixed by NAME in October because that is where an
+    // exploit was found — and `workspace_members`, its sibling, kept the same
+    // four policies. Fixing an instance is not fixing a convention.
+    //
+    // What a browser could still have done, verified from the schema on
+    // production rather than by running it: set its own `profiles.global_role`
+    // to 'admin' (the UPDATE policy is `auth.uid() = id` with no column
+    // restriction, and the CHECK admits exactly the value an attacker wants),
+    // forge rows in `audit_events` (`with check (true)`), promote itself to
+    // workspace owner, and delete or approve any object in any workshop it
+    // belonged to.
+    r.section("no browser session can write to public at all");
+
+    const writeGaps = (await c.query(
+      "select table_name, finding from public.client_write_gaps order by 1, 2")).rows;
+    r.ok(writeGaps.length === 0,
+      "nothing in public is writable by anon or authenticated — Go is the trust boundary, and the browser holds neither a write policy nor a write grant",
+      writeGaps.length === 0
+        ? "0 gaps"
+        : `${writeGaps.length} EXPOSED: ${writeGaps.slice(0, 6)
+            .map((g) => `${g.table_name} ${g.finding}`).join("; ")}${writeGaps.length > 6 ? " …" : ""}`);
+
+    // THE TWO READ PATHS THE PRODUCT GENUINELY HAS MUST SURVIVE. This is the
+    // half that makes the assertion above safe to enforce: a sweep that also
+    // took the SELECT policies would silently kill the capture board's live
+    // updates and the roster, and both fail quietly rather than loudly.
+    const reads = (await c.query(`
+      select tablename, count(*)::int n from pg_policies
+      where schemaname = 'public' and cmd = 'SELECT'
+        and tablename in ('factors', 'workshop_members')
+      group by tablename order by tablename`)).rows;
+    const readOn = Object.fromEntries(reads.map((x) => [x.tablename, x.n]));
+    r.ok((readOn.factors ?? 0) > 0,
+      "factors keeps a SELECT policy — the capture board's Realtime subscription is authorised by RLS alone",
+      readOn.factors ?? 0);
+    r.ok((readOn.workshop_members ?? 0) > 0,
+      "...and workshop_members keeps one, which is how a member sees who else is in the room",
+      readOn.workshop_members ?? 0);
+
     // Proof rather than inference: ask PostgREST as an anonymous caller.
     const anonEnv = env();
     const anonRes = await fetch(
