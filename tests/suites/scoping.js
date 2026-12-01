@@ -82,11 +82,39 @@ runSuite("scoping", async ({ baseUrl, results: r, c }) => {
     const writeGaps = (await c.query(
       "select table_name, finding from public.client_write_gaps order by 1, 2")).rows;
     r.ok(writeGaps.length === 0,
-      "nothing in public is writable by anon or authenticated — Go is the trust boundary, and the browser holds neither a write policy nor a write grant",
+      "nothing in public is writable by anon or authenticated — Go is the trust boundary, and the browser holds no write policy, no write grant and no default privilege that would open the next object",
       writeGaps.length === 0
         ? "0 gaps"
         : `${writeGaps.length} EXPOSED: ${writeGaps.slice(0, 6)
             .map((g) => `${g.table_name} ${g.finding}`).join("; ")}${writeGaps.length > 6 ? " …" : ""}`);
+
+    // AND THE VIEW'S SCOPE, not only its emptiness.
+    //
+    // This is the assertion the previous three migrations each needed and did
+    // not have. An empty view is the answer we want, and an empty view is ALSO
+    // what a view that stopped looking returns — identical from here. Every gap
+    // in this sequence hid in exactly that ambiguity:
+    //   * rls_coverage_gaps asked "is RLS on?" and not "are the policies
+    //     restrictive?" — 70 permissive policies, unseen for three months.
+    //   * client_write_gaps v1 asked "can a browser write today?" and not
+    //     "will the next table arrive open?" — three default ACLs, unseen.
+    //   * v2 asked "on a TABLE?" and not "on anything writable?" — a default
+    //     UPDATE on new sequences, which is setval(), unseen.
+    // So the branches are asserted by name. Narrowing the view to make a
+    // failing check pass turns THIS one red instead, which is the point.
+    const def = (await c.query(
+      `select definition from pg_views where schemaname='public' and viewname='client_write_gaps'`,
+    )).rows[0]?.definition ?? "";
+    for (const [source, asks] of [
+      ["pg_policies", "a write policy on an existing table"],
+      ["role_table_grants", "a write grant on an existing table"],
+      ["pg_default_acl", "a default privilege that would open the NEXT object created"],
+      ["relkind", "sequences and table ownership, not tables alone"],
+    ]) {
+      r.ok(def.includes(source),
+        `the gap check still looks at ${asks} (via ${source})`,
+        def.includes(source) ? "present" : "MISSING — the view was narrowed");
+    }
 
     // THE TWO READ PATHS THE PRODUCT GENUINELY HAS MUST SURVIVE. This is the
     // half that makes the assertion above safe to enforce: a sweep that also
