@@ -6,6 +6,7 @@ package handlers
 import (
 	"net/http"
 
+	"swot-tows/pkg/authz"
 	"swot-tows/pkg/httpctx"
 	"swot-tows/pkg/response"
 )
@@ -48,8 +49,10 @@ func ListWorkspaces(w http.ResponseWriter, r *http.Request) {
 			failDB(w, err)
 			return
 		}
-		// Mirrors the check in CreateWorkshop (App Spec §3.16).
-		ws.CanAdd = ws.Role == "owner" || ws.Role == "admin" || ws.Role == "facilitator"
+		// The SAME function CreateWorkshop calls, not a copy of its rule
+		// (App Spec §3.16). This flag is what the wizard enables its form on,
+		// so a copy that drifted would offer a workspace the endpoint refuses.
+		ws.CanAdd = authz.WorkspaceRoleMayCreateWorkshops(ws.Role)
 		out = append(out, ws)
 	}
 	response.OK(w, out)

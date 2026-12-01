@@ -173,9 +173,24 @@ func CreateWorkshop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Two DIFFERENT refusals, and they were one message. "only a facilitator
+	// can create a workshop" was returned both to somebody who is not in the
+	// workspace at all and to a member whose role does not carry the authority
+	// — which is the distinction authz.ErrInsufficientRole exists to keep, and
+	// the reason a real facilitator spent a UAT round unable to find out what
+	// was wrong with their account. Their WORKSHOP role was facilitator; it is
+	// the WORKSPACE role that decides this, and nothing in the product could
+	// grant one. See ListAdminWorkspaces.
 	role, err := authz.WorkspaceRole(r2.Context(), pool, user.ID, body.WorkspaceID)
-	if err != nil || (role != "owner" && role != "admin" && role != "facilitator") {
-		response.Fail(w, response.CodeForbidden, "only a facilitator can create a workshop")
+	if err != nil {
+		response.Fail(w, response.CodeForbidden,
+			"You are not a member of that workspace.")
+		return
+	}
+	if !authz.WorkspaceRoleMayCreateWorkshops(role) {
+		response.Fail(w, response.CodeForbidden,
+			"Creating a workshop needs the workspace role of owner, admin or facilitator. Yours is "+
+				role+". A platform administrator can change it from Administration -> Workspace access.")
 		return
 	}
 

@@ -89,6 +89,53 @@ func WorkspaceRole(ctx context.Context, pool *pgxpool.Pool, userID, workspaceID 
 	return role, nil
 }
 
+// WorkspaceRoles is the vocabulary of public.workspace_members.role, in
+// descending order of authority.
+//
+// A PLATFORM constant, not methodology config — the same distinction as the
+// object-kind registry: methodology config says which stages exist, the
+// platform says what a workspace membership IS. It must match
+// workspace_members_role_check, and tests/suites/iam.js asserts that
+// correspondence against information_schema in the live database rather than
+// restating the list, because a list restated in a test is a list that agrees
+// with itself and not with the column.
+var WorkspaceRoles = []string{"owner", "admin", "facilitator", "analyst", "member", "viewer"}
+
+// IsWorkspaceRole reports whether role is one the column will accept. Checked in
+// Go so a bad value is a sentence the caller can act on, rather than SQLSTATE
+// 23514 from the CHECK — the same reason Kind.ExclusivePairs makes a
+// contradiction unreachable instead of merely refused.
+func IsWorkspaceRole(role string) bool {
+	for _, r := range WorkspaceRoles {
+		if r == role {
+			return true
+		}
+	}
+	return false
+}
+
+// WorkspaceRoleMayCreateWorkshops is the ONE answer to "may this workspace role
+// start a new workshop?" (App Spec §3.16).
+//
+// It was TWO answers to one question, and they had already begun to matter:
+// ListWorkspaces computed `can_create_workshops` for the creation wizard, and
+// CreateWorkshop re-derived the same triple for its refusal. Two places asking
+// the same question separately is exactly how 'admin' and 'platform_admin' came
+// to disagree — and the failure here is the nastier direction of that: a wizard
+// that offers a workspace the endpoint then refuses, or a workspace withheld
+// from somebody the endpoint would have allowed.
+//
+// There is now a third reader — the administration panel, which has to show
+// which roles carry the authority before anybody grants one — so the rule is
+// stated here and nowhere else.
+func WorkspaceRoleMayCreateWorkshops(role string) bool {
+	switch role {
+	case "owner", "admin", "facilitator":
+		return true
+	}
+	return false
+}
+
 // RequireWorkshopRole ensures the caller is a workshop member whose role is
 // one of allowed. Pass no roles to accept any member.
 func RequireWorkshopRole(ctx context.Context, pool *pgxpool.Pool, userID, workshopID string, allowed ...string) (string, error) {

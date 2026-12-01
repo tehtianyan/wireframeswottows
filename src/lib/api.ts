@@ -1356,6 +1356,38 @@ export interface AdminWorkshop {
   created_at: string;
 }
 
+/**
+ * Workspace access. Separate from a WORKSHOP role and easily mistaken for it:
+ * this is the one that decides who may CREATE a workshop (App Spec §3.16).
+ */
+export interface AdminWorkspaceMember {
+  user_id: string;
+  email: string;
+  name: string;
+  role: string;
+  /**
+   * From the server, via authz.WorkspaceRoleMayCreateWorkshops — never
+   * recomputed here. A second copy of the rule in TypeScript is the fourth
+   * statement of it, and reducing that to one is the point of this screen.
+   */
+  can_create_workshops: boolean;
+  status: string;
+  workshop_count: number;
+}
+
+export interface AdminWorkspace {
+  id: string;
+  name: string;
+  organization_name: string;
+  workshop_count: number;
+  members: AdminWorkspaceMember[];
+}
+
+export interface WorkspaceRoleOption {
+  role: string;
+  can_create_workshops: boolean;
+}
+
 export interface ResetLinkResult {
   id: string;
   email: string;
@@ -1487,6 +1519,28 @@ export const adminApi = {
   workshops: () => apiGet<AdminWorkshop[]>("/admin/workshops"),
   workshopParticipants: (workshopId: string) =>
     apiGet<Participant[]>(`/admin/workshops/${workshopId}/participants`),
+
+  /**
+   * Workspace access, with the role vocabulary and the create-workshop rule
+   * supplied BY the server rather than restated here.
+   */
+  workspaces: () =>
+    apiGet<{ workspaces: AdminWorkspace[]; roles: WorkspaceRoleOption[] }>("/admin/workspaces"),
+  /**
+   * An upsert: it changes an existing member's role and adds somebody who is in
+   * no workspace at all, which is the state an account created from this page
+   * starts in. There is no removal counterpart on purpose — dropping a
+   * workspace membership revokes every workshop inside it at once.
+   */
+  setWorkspaceRole: (workspaceId: string, userId: string, role: string) =>
+    apiPut<{
+      workspace_id: string;
+      user_id: string;
+      role: string;
+      previous_role?: string;
+      can_create_workshops: boolean;
+      unchanged?: boolean;
+    }>(`/admin/workspaces/${workspaceId}/members/${userId}/role`, { role }),
   setRole: (userId: string, global_role: string) =>
     apiPut<{ id: string; global_role: string }>(`/admin/users/${userId}/role`, { global_role }),
   setStatus: (userId: string, status: "active" | "disabled") =>

@@ -16,6 +16,8 @@
 // refused everywhere, the last facilitator cannot be removed, revoking access
 // must not delete what somebody contributed, and an archived workshop must
 // actually refuse writes.
+import fs from "node:fs/promises";
+import path from "node:path";
 import { createClient } from "@supabase/supabase-js";
 import { runSuite, clients, client, token, env, ACCOUNTS, cleanup } from "../lib/harness.js";
 
@@ -34,6 +36,12 @@ runSuite("iam", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
   // way out, which CLOBBERED a real platform admin the dev database needs for
   // UAT — the suite undoing a setting it never made.
   let priorGlobalRole = null;
+  // Same reasoning for the WORKSPACE role: the grant section promotes a real
+  // demo account to facilitator, and leaving it there would hand every later
+  // run — and anybody doing UAT on this database — an authority the product
+  // did not give them.
+  let priorWorkspaceRole = null;
+  let grantedWorkshop = null;
 
   const asUser = async (email) =>
     createClient(e.SUPABASE_URL, e.SUPABASE_PUBLISHABLE_KEY, {
@@ -497,6 +505,166 @@ runSuite("iam", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
       "while a platform admin can, on a workshop they are NOT a member of — the check that used to disagree with the /admin gate",
       adminInvites.error?.message);
 
+    // ---- workspace access: the grant nothing could make ----
+    //
+    // `workspace_members.role` was written in ONE line of Go, hardcoded to
+    // 'member' by InviteParticipant, and no endpoint could change it. So
+    // creating a workshop (App Spec §3.16, which turns on the WORKSPACE role)
+    // was impossible for everybody who arrived through the product: production
+    // held 18 member, 2 analyst, 2 viewer, 1 owner and ZERO facilitators, and
+    // the single account that could create one had been seeded straight into
+    // the database.
+    //
+    // It was reported as a broken account, because the person's WORKSHOP role
+    // said facilitator and the two are different columns.
+    r.section("a workspace role can be granted, and it is what lets somebody create a workshop");
+
+    const demoWorkspace = (
+      await c.query("select workspace_id::text id from public.workshops where id=$1", [WS])
+    ).rows[0].id;
+
+    for (const [label, call] of [
+      ["the workspace list", () => P("GET", "/admin/workspaces")],
+      [
+        "a workspace role grant",
+        () => P("PUT", `/admin/workspaces/${demoWorkspace}/members/${pUid}/role`, { role: "facilitator" }),
+      ],
+    ]) {
+      const res = await call();
+      r.ok(!res.success && (res.status === 403 || res.status === 401),
+        `a participant is refused ${label}`, res.status);
+    }
+
+    // THE VOCABULARY IS COMPARED AGAINST THE LIVE COLUMN, not restated here.
+    // A list written into a test agrees with itself and not with the CHECK, and
+    // the failure mode is a dropdown offering a role the database refuses with
+    // SQLSTATE 23514 — which is the shape of the 'platform_admin' defect above.
+    // Same approach capture-board.js takes to DescriptionRequired.
+    const spacesRes = await A("GET", "/admin/workspaces");
+    r.ok(spacesRes.success && Array.isArray(spacesRes.data?.workspaces),
+      "an admin sees every workspace with its members",
+      spacesRes.error?.message ?? spacesRes.data?.workspaces?.length);
+
+    const checkDef = (
+      await c.query(
+        `select pg_get_constraintdef(oid) d from pg_constraint
+         where conrelid='public.workspace_members'::regclass and conname like '%role%check%'`,
+      )
+    ).rows[0]?.d ?? "";
+    const dbRoles = [...checkDef.matchAll(/'([a-z_]+)'::text/g)].map((m) => m[1]).sort();
+    const apiRoles = (spacesRes.data?.roles ?? []).map((x) => x.role).sort();
+    r.ok(dbRoles.length > 0 && JSON.stringify(dbRoles) === JSON.stringify(apiRoles),
+      "the roles it offers are exactly the roles the column's CHECK accepts",
+      `db=[${dbRoles}] api=[${apiRoles}]`);
+
+    const badWsRole = await A("PUT", `/admin/workspaces/${demoWorkspace}/members/${pUid}/role`,
+      { role: "superuser" });
+    r.ok(!badWsRole.success && badWsRole.error.code === "VALIDATION_ERROR",
+      "and a role outside that vocabulary is refused by Go, as a sentence rather than a constraint violation",
+      badWsRole.error?.message);
+
+    // THE END-TO-END CLAIM. Not "the flag flipped" — whether the person can
+    // actually create a workshop, which is the thing that was impossible. A
+    // check that stopped at can_create_workshops would pass just as happily if
+    // CreateWorkshop still re-derived its own answer.
+    priorWorkspaceRole = (
+      await c.query(
+        "select role from public.workspace_members where workspace_id=$1 and user_id=$2",
+        [demoWorkspace, pUid],
+      )
+    ).rows[0]?.role ?? null;
+
+    const asMember = await P("GET", "/workspaces");
+    const memberView = (asMember.data ?? []).find((x) => x.id === demoWorkspace);
+    r.ok(memberView && memberView.can_create_workshops === false,
+      `as '${priorWorkspaceRole}' they cannot create a workshop — the state every invited person was stuck in`,
+      memberView?.role);
+
+    const refused = await P("POST", "/workshops", {
+      workspace_id: demoWorkspace,
+      methodology_key: "swot-tows",
+      name: `${PREFIX} refused`,
+    });
+    r.ok(!refused.success && /workspace role/i.test(refused.error?.message ?? ""),
+      "and the refusal NAMES the workspace role, instead of 'only a facilitator can create a workshop' — two different refusals shared one message",
+      refused.error?.message);
+
+    const granted = await A("PUT", `/admin/workspaces/${demoWorkspace}/members/${pUid}/role`,
+      { role: "facilitator" });
+    r.ok(granted.success && granted.data.can_create_workshops === true,
+      "an admin grants the workspace facilitator role",
+      granted.error?.message);
+
+    const nowFlagged = await P("GET", "/workspaces");
+    r.ok((nowFlagged.data ?? []).find((x) => x.id === demoWorkspace)?.can_create_workshops === true,
+      "the wizard's own flag agrees — it reads the SAME function the endpoint enforces",
+    );
+
+    const madeOne = await P("POST", "/workshops", {
+      workspace_id: demoWorkspace,
+      methodology_key: "swot-tows",
+      name: `${PREFIX} created after grant`,
+    });
+    r.ok(madeOne.success && madeOne.data?.id,
+      "and they can now actually CREATE one — the thing no account invited through the product could do",
+      madeOne.error?.message);
+    if (madeOne.data?.id) grantedWorkshop = madeOne.data.id;
+
+    // IDEMPOTENT: setting the role they already hold is reported, not an error.
+    const regrant = await A("PUT", `/admin/workspaces/${demoWorkspace}/members/${pUid}/role`,
+      { role: "facilitator" });
+    r.ok(regrant.success && regrant.data.unchanged === true,
+      "re-granting the same role says so rather than writing an audit row for nothing",
+      regrant.error?.message);
+
+    const auditRow = (
+      await c.query(
+        `select count(*)::int n from public.audit_events
+         where action in ('workspace.role_changed','workspace.member_added')
+           and object_id = $1`,
+        [demoWorkspace],
+      )
+    ).rows[0].n;
+    r.ok(auditRow > 0, "the grant is attributed in the audit trail", auditRow);
+
+    // THE LAST OWNER CANNOT BE DEMOTED. Same shape as the last-facilitator
+    // guard: a workspace with no owner has nobody whose authority comes from
+    // the workspace, and this page is the only route back.
+    const owner = (
+      await c.query(
+        "select user_id::text id from public.workspace_members where workspace_id=$1 and role='owner'",
+        [demoWorkspace],
+      )
+    ).rows;
+    if (owner.length === 1) {
+      const demote = await A("PUT", `/admin/workspaces/${demoWorkspace}/members/${owner[0].id}/role`,
+        { role: "member" });
+      r.ok(!demote.success && /only owner/i.test(demote.error?.message ?? ""),
+        "the last owner of a workspace cannot be demoted, and the refusal says which workspace",
+        demote.error?.message);
+    } else {
+      r.skip(`last-owner guard: this workspace has ${owner.length} owners, so the guard cannot fire here`);
+    }
+
+    // ONE STATEMENT OF THE RULE. It was two — ListWorkspaces computed the
+    // wizard's flag and CreateWorkshop re-derived the same triple — which is
+    // how 'admin' and 'platform_admin' came to disagree. Asserted as a
+    // RELATIONSHIP (the list appears in one file) rather than by naming the
+    // roles again.
+    const goFiles = (await fs.readdir(new URL("../../pkg/", import.meta.url), {
+      recursive: true, withFileTypes: true,
+    }))
+      .filter((d) => d.isFile() && d.name.endsWith(".go") && !d.name.endsWith("_test.go"))
+      .map((d) => path.join(d.parentPath ?? d.path, d.name));
+    const withTriple = [];
+    for (const f of goFiles) {
+      const src = await fs.readFile(f, "utf8");
+      if (/"owner"[\s\S]{0,90}"facilitator"/.test(src)) withTriple.push(path.basename(f));
+    }
+    r.ok(withTriple.length === 1 && withTriple[0] === "authz.go",
+      "the create-workshop role list is stated in exactly ONE Go file, so the wizard and the endpoint cannot drift",
+      withTriple.join(", ") || "(nowhere)");
+
     // ---- "disabled" has to disable ----
     //
     // SetUserStatus wrote profiles.status and nothing read it; authz never
@@ -548,6 +716,28 @@ runSuite("iam", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
          and user_id = (select id from public.profiles where email = $2)`,
       [WS, ACCOUNTS.facilitator],
     );
+
+    // The workspace role, back to whatever it was BEFORE this run — snapshotted
+    // rather than assumed to be 'member', for the reason priorGlobalRole exists:
+    // a suite must not undo a setting it never made. Restored unconditionally,
+    // so an interrupted run does not leave a demo participant able to create
+    // workshops in the shared workspace.
+    if (priorWorkspaceRole !== null) {
+      await c.query(
+        `update public.workspace_members set role = $3
+         where workspace_id = (select workspace_id from public.workshops where id = $1)
+           and user_id = (select id from public.profiles where email = $2)`,
+        [WS, ACCOUNTS.participant, priorWorkspaceRole],
+      );
+    }
+    // The workshop that grant made possible. Its own content goes with it; the
+    // creation path adds the creator as a facilitator, so the membership row
+    // has to go first or the delete fails on the foreign key.
+    if (grantedWorkshop) {
+      await c.query("delete from public.activities where workshop_id=$1", [grantedWorkshop]);
+      await c.query("delete from public.workshop_members where workshop_id=$1", [grantedWorkshop]);
+      await c.query("delete from public.workshops where id=$1", [grantedWorkshop]);
+    }
     if (priorGlobalRole !== null) {
       await c.query("update public.profiles set global_role=$2 where email=$1", [
         ACCOUNTS.facilitator,

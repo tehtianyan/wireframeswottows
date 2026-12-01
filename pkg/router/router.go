@@ -76,6 +76,13 @@ func New() http.Handler {
 		// roster without first joining it.
 		r.Get("/admin/workshops", handlers.ListAdminWorkshops)
 		r.Get("/admin/workshops/{id}/participants", handlers.ListAdminWorkshopParticipants)
+		// Workspace access, which decides who may CREATE a workshop (App Spec
+		// §3.16) and had no grant path at all: InviteParticipant writes
+		// 'member' and nothing could change it, so every person who arrived
+		// the supported way was permanently unable to start one. See
+		// pkg/handlers/workspace_roles.go.
+		r.Get("/admin/workspaces", handlers.ListAdminWorkspaces)
+		r.Put("/admin/workspaces/{workspaceId}/members/{userId}/role", handlers.SetWorkspaceRole)
 		// White labelling. The write is here rather than under /branding
 		// because it is administration: a facilitator must not be able to
 		// restyle the report that goes to the client's board.

@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { AdminWorkshops } from "@/components/admin/AdminWorkshops";
+import { AdminWorkspaces } from "@/components/admin/AdminWorkspaces";
 import { BrandingPanel } from "@/components/BrandingPanel";
 import { EmailPanel } from "@/components/EmailPanel";
 import { OneTimeLink } from "@/components/OneTimeLink";
@@ -219,7 +220,9 @@ function AdminPage() {
                 Works with a real email address. They are emailed a one-time link and choose their
                 own password. If mail is not configured on this project you get the link to pass on
                 instead, and it says so. Add them to a workshop from its Participants panel, or
-                from the Workshops list below.
+                from the Workshops list below. A new account belongs to no workspace yet — if they
+                need to create their own workshops, give them a workspace role under Workspace
+                access.
               </p>
               <div className="flex justify-end gap-2">
                 <Button size="sm" variant="ghost" onClick={() => setAddOpen(false)}>
@@ -276,6 +279,11 @@ function AdminPage() {
             </table>
           </div>
         </section>
+
+        {/* Between Users and Workshops because that is where a workspace sits
+            in the hierarchy (Organization -> Workspace -> Workshop), and
+            because workspace access is what a new account is missing. */}
+        <AdminWorkspaces />
 
         <AdminWorkshops />
 
