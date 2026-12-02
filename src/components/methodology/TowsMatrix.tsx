@@ -138,10 +138,15 @@ function FocusControl({
         variant="outline"
         className="shrink-0 gap-1.5"
         onClick={() => onChange(0)}
-        title={`Work through the ${cells.length} pairings one at a time`}
+        title={`Work through the ${cells.length} pairings one at a time — the view a participant sees`}
       >
         <Focus className="size-3.5" />
-        One at a time
+        {/* "FOCUS ON ONE PAIRING", NOT "ONE AT A TIME" (UAT 2026-12-02).
+            The old label described the CADENCE and not the RESULT, so it read
+            as a pacing setting rather than "show me just this quadrant" — and
+            it is also the view a participant is given, which a facilitator
+            uses it to preview. Naming the thing it focuses on says both. */}
+        Focus on one pairing
       </Button>
     );
   }

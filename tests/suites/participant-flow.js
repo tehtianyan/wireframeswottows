@@ -206,13 +206,28 @@ runSuite("participant-flow", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS 
     // NOT FACILITATOR-ONLY: the overview is also the only route to the roster,
     // the objective and the archived-workshop notice. Gating the button would
     // leave a participant reaching that page only through a link that does not
-    // look like one. Asserted over the WHOLE file, which is the stronger claim
-    // and needs no fragile window: this shell branches on no role at all — the
-    // only thing it asks about one is which stages to list.
-    const roleGates = (shellCode.match(/my_role/g) ?? []).length;
-    r.ok(roleGates === 1 && /splitStages\([^)]*my_role\)/.test(shellCode),
-      "...and the shell asks about the caller's role for one thing only: the stage list",
-      `${roleGates} mentions of my_role`);
+    // look like one.
+    //
+    // THE CLAIM IS "NO CONTROL IN THIS SHELL IS HIDDEN BY ROLE", and it used to
+    // be checked by counting my_role to exactly 1. That count broke the day the
+    // Participants drawer arrived (UAT 2026-12-02) and passed the roster its
+    // `canManage` — which is a CAPABILITY handed to a control everyone can see,
+    // not a gate deciding whether anyone sees it. A correct change failing an
+    // assertion about a magic number; replacing 1 with 2 would just rebuild the
+    // same trap one control higher.
+    //
+    // So it now asserts the RELATIONSHIP. The tell for hiding a control is a
+    // role comparison used as a JSX conditional — `my_role === "x" && <...>` or
+    // a ternary straight into markup — and there must be none of those at all,
+    // however many times the role is read for other reasons.
+    const hidesByRole = /my_role\s*[!=]==\s*"[a-z_]+"\s*(?:&&|\?)/.test(shellCode);
+    r.ok(!hidesByRole,
+      "...and the shell hides no control by role: every one of them is offered to everybody",
+      hidesByRole ? "found a role comparison used as a render condition" : "no role-gated markup");
+    // The stage list is still the one thing the role genuinely decides, and
+    // `src/lib/stages.ts` is still the only place that rule is stated.
+    r.ok(/splitStages\([^)]*my_role\)/.test(shellCode),
+      "...and the stage list is still filtered through splitStages, not by a local role test");
 
     r.section("the board reads its weight from config, never by name");
 

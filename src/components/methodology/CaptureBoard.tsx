@@ -223,6 +223,17 @@ export function CaptureBoard({
   // another category through the API is allowed today and stays allowed.
   const facilitator = myRole === "facilitator";
   const contributor = facilitator || myRole === "participant" || myRole === "analyst";
+
+  /**
+   * Did the signed-in person write this note?
+   *
+   * MIRRORS `isAuthor` in `loadFactorForWrite`. Absent evidence is NOT a
+   * match: until `me` resolves, or for a note with no recorded author, this
+   * answers false, so the board withholds an affordance rather than offering
+   * one the server will refuse. Same rule as the presence dot — an absent
+   * affordance is honest, a guessed one is not.
+   */
+  const isMine = (f: Factor) => Boolean(me?.user_id && f.created_by === me.user_id);
   // Who may correct a note the room has already decided on. The same two roles
   // the API calls reviewers, named here once so the board and the server agree
   // on which of them is being asked about.
@@ -698,12 +709,30 @@ export function CaptureBoard({
    */
   function moveTo(factorIds: string[], categoryKey: string) {
     let frozen = 0;
+    let notMine = 0;
     let moved = 0;
     for (const id of factorIds) {
       const f = factors.find((x) => x.id === id);
       if (!f || f.category_key === categoryKey) continue;
       if (f.state === "approved" || f.state === "rejected") {
         frozen++;
+        continue;
+      }
+      // SOMEBODY ELSE'S NOTE (UAT 2026-12-02: "moving a note from Weakness to
+      // Threat did not work").
+      //
+      // It never worked and it never said so. `loadFactorForWrite` refuses a
+      // non-reviewer who is not the author — App Spec §3.17, Edit Others:
+      // Participant = No — so Go returned 403, the optimistic move rolled
+      // back, and the note silently snapped home. Indistinguishable, from the
+      // participant's seat, from a broken drag.
+      //
+      // Skipped rather than refusing the whole drop, the same choice `frozen`
+      // makes and for the same reason: one note nobody may move must not
+      // strand the handful that were theirs. The count is reported, so
+      // nothing is silently not done.
+      if (!reviewer && !isMine(f)) {
+        notMine++;
         continue;
       }
       updateFactor.mutate({ id, category_key: categoryKey });
@@ -714,6 +743,13 @@ export function CaptureBoard({
         moved > 0
           ? `${frozen} reviewed ${frozen === 1 ? "note was" : "notes were"} left where they are. Reject a note instead, so the decision stays on the record.`
           : "A reviewed note cannot be moved. Reject it instead, so the decision stays on the record.",
+      );
+    }
+    if (notMine > 0) {
+      toast.error(
+        notMine === 1
+          ? "That note was written by somebody else, so only a facilitator can move it to another panel."
+          : `${notMine} notes written by other people were left where they are — only a facilitator can move those.`,
       );
     }
   }
@@ -1036,9 +1072,30 @@ export function CaptureBoard({
         isFacilitator={facilitator}
         blurb={
           <>
-            Fixes typos, clarifies vague notes, moves misplaced ones and folds near-duplicates
-            away — across every panel at once. Changes are applied straight away, listed below,
-            and any of them can be undone. Nothing is approved and nothing is deleted.{" "}
+            {/* IT SAYS WHAT IT ACTS ON, FIRST (UAT 2026-12-02).
+                The reported doubt was "which grid does this apply to?", and
+                the answer was buried mid-sentence as "across every panel at
+                once". It leads now, in bold, because a facilitator about to
+                let an assistant edit the room's notes needs the scope before
+                the feature list.
+
+                AND THE SCOPE IS THE WHOLE BOARD ON PURPOSE. UAT asked for it
+                to be limited to the current stage's grid AND to move notes
+                that belong in another grid — which cannot both hold: deciding
+                a strength is really a threat means reading both panels.
+                `cleanupCandidates` has always selected on `workshop_id` with
+                no category filter, so the behaviour is unchanged; what was
+                missing was saying so. */}
+            <strong className="font-medium text-foreground">
+              Works across all the panels on this board, not just the one you are on.
+            </strong>{" "}
+            It fixes typos, clarifies vague notes, folds near-duplicates away, and{" "}
+            <strong className="font-medium text-foreground">
+              moves a note sitting in the wrong panel into the one it belongs in
+            </strong>{" "}
+            — which is why it has to read every panel rather than only this stage's. Changes are
+            applied straight away, listed below, and any of them can be undone. Nothing is approved
+            and nothing is deleted.{" "}
             <strong className="font-medium text-foreground">
               This is not the same as grouping notes into a theme:
             </strong>{" "}

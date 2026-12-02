@@ -78,7 +78,7 @@ function DashboardPage() {
               Create a workshop to get started, or ask a facilitator to invite you to one.
             </p>
             <Button asChild size="sm" className="mt-3">
-              <Link to="/w/new">Create your first workshop</Link>
+              <Link to="/w/new">Start your first workshop</Link>
             </Button>
           </section>
         ) : (

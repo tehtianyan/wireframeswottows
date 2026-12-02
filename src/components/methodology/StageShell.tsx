@@ -1,9 +1,11 @@
 import { useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
-import { ChevronDown, ClipboardCheck, LayoutPanelLeft, PenLine } from "lucide-react";
+import { ChevronDown, ClipboardCheck, LayoutPanelLeft, PenLine, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { splitStages, stageAsideFromFlow } from "@/lib/stages";
 import { BuildBadge } from "@/components/workshop-ui";
+import { DrawerLink } from "@/components/DrawerLink";
+import { ParticipantsPanel } from "@/components/ParticipantsPanel";
 import type { Activity, FactorCategory, MethodologyStage, WorkshopDetail } from "@/lib/api";
 
 // The wrapper every wireframe workspace (§1-10) repeats identically: Activity
@@ -45,9 +47,8 @@ export function StageShell({
   dense?: boolean;
   children: ReactNode;
 }) {
-  // Open by default, EXCEPT on a dense stage. Guidance is worth reading once
-  // and then in the way.
-  const [guidanceOpen, setGuidanceOpen] = useState(!dense);
+  // CLOSED BY DEFAULT ON EVERY STAGE. See the Instructions block below.
+  const [guidanceOpen, setGuidanceOpen] = useState(false);
   const accentStyle = category ? ({ "--stage-accent": `var(--${category.color_token})` } as React.CSSProperties) : undefined;
 
   // THE STRIP IS THE FLOW. The stages a facilitator can reach that the room
@@ -161,6 +162,33 @@ export function StageShell({
                 <LayoutPanelLeft className="size-3.5" />
                 Overview
               </Link>
+
+              {/* THE ROSTER IS ONE CLICK FROM THE STAGE (UAT 2026-12-02).
+                  It lived only on the overview, so a facilitator running a
+                  session had to leave the board, open Overview and then open
+                  the drawer to answer "who is actually in the room?" — three
+                  steps, mid-exercise, on the screen the room is watching.
+
+                  It is the SAME `ParticipantsPanel` in the SAME `DrawerLink`
+                  the overview uses, not a second roster: the presence dot, the
+                  role controls and the invite form are all one implementation,
+                  and a copy here would be a second place for them to drift.
+                  Nothing load-bearing moves inside the drawer — presence is
+                  announced from the workshop layout route, which is why that
+                  is safe. */}
+              <DrawerLink
+                icon={<Users className="size-3.5" />}
+                label="Participants"
+                count={undefined}
+                title="Participants"
+                description="Who is in this workshop, and what they may do in it. Roles are enforced by the server, not by this screen."
+              >
+                <ParticipantsPanel
+                  workshopId={workshop.id}
+                  canManage={workshop.my_role === "facilitator"}
+                  readOnly={workshop.status === "archived"}
+                />
+              </DrawerLink>
               {assistant}
               <Link
                 to="/w/$workshopId/stage/$stageKey"
@@ -212,13 +240,27 @@ export function StageShell({
             })}
           </nav>
 
+          {/* INSTRUCTIONS, NOT "METHODOLOGY GUIDANCE" (UAT 2026-12-02).
+              Two things changed and only one is the wording. A participant
+              asked what to do on this stage; "Methodology guidance" names the
+              SOURCE of the text rather than what it is for, and the panel was
+              open by default, so on every stage but the dense board it spent a
+              block of the screen restating something read once.
+
+              It is now closed by default EVERYWHERE and labelled Instructions.
+              `dense` therefore no longer decides whether it opens — it only
+              decides the spacing — which is the half of the old rule that was
+              really about the capture board having no room, not about the text
+              being less useful there. */}
           {guidance && (
             <div className={cn("rounded-md border border-border bg-elevated", dense ? "mt-2.5" : "mt-4")}>
               <button
+                type="button"
                 onClick={() => setGuidanceOpen((o) => !o)}
+                aria-expanded={guidanceOpen}
                 className="flex w-full items-center justify-between px-3.5 py-2.5 text-left"
               >
-                <span className="label-caps">Methodology guidance</span>
+                <span className="label-caps">Instructions</span>
                 <ChevronDown className={cn("size-4 text-muted-foreground transition-transform", guidanceOpen && "rotate-180")} />
               </button>
               {guidanceOpen && (

@@ -61,7 +61,7 @@ function WorkshopsPage() {
             <div className="p-6 text-center">
               <p className="text-sm text-muted-foreground">You are not a member of any workshop yet.</p>
               <Button asChild size="sm" className="mt-3">
-                <Link to="/w/new">Create your first workshop</Link>
+                <Link to="/w/new">Start your first workshop</Link>
               </Button>
             </div>
           )}

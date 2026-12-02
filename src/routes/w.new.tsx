@@ -256,7 +256,13 @@ function NewWorkshopPage() {
           ) : (
             <Button size="sm" disabled={create.isPending} onClick={() => create.mutate()}>
               {create.isPending ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}
-              Create workshop
+              {/* "START", NOT "CREATE" (UAT 2026-12-02). What the facilitator
+                  is about to do is begin a session with a room in it, not file
+                  a record — and the word they say out loud is "let's start".
+                  The two "…your first workshop" links move with it: leaving
+                  one saying Create beside a flow that says Start is the same
+                  half-applied rename that left a wordmark behind a logo. */}
+              Start workshop
             </Button>
           )}
         </div>
