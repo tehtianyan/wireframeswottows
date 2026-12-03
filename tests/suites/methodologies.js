@@ -212,6 +212,32 @@ async function driveOne(F, c, r, workspaceId, spec) {
       relationshipId = rel.data.id;
       await F("POST", `/workshops/${ws}/relationships/${relationshipId}/review`, { action: "approve" });
     }
+
+    // WRONG KIND IS NOT WRONG WORKSHOP, asserted where it is still reachable.
+    //
+    // SWOT-TOWS admits BOTH notes and themes from UAT a.ix, so there is no
+    // wrong kind to offer it — the assertion moved here rather than being
+    // dropped, because THESE methodologies admit one kind and the message is
+    // still theirs. The theme below is in this workshop, so "must belong to
+    // this workshop" would be the confidently wrong answer this branch exists
+    // to prevent.
+    const relStage = stages.find((s) => s.stage_type === "relate");
+    const admits = Array.isArray(relStage?.config?.pairs)
+      ? relStage.config.pairs
+      : relStage?.config?.pairs
+        ? [relStage.config.pairs]
+        : ["factor"];
+    if (!admits.includes("synthesis")) {
+      const wrongKind = await F("POST", `/workshops/${ws}/relationships`, {
+        source_id: syn.data.id, target_id: tgt, relationship_type_key: rt.key,
+      });
+      r.ok(!wrongKind.success, "a theme is refused where this stage pairs factors only",
+        wrongKind.error?.message);
+      r.ok(/is a theme/i.test(wrongKind.error?.message ?? "") &&
+        !/belong to this workshop/i.test(wrongKind.error?.message ?? ""),
+        "...and the refusal says it is the wrong KIND, not the wrong workshop",
+        wrongKind.error?.message);
+    }
   } else {
     const rel = await F("POST", `/workshops/${ws}/relationships`, {
       source_id: factors[0], target_id: factors[1], relationship_type_key: "so",

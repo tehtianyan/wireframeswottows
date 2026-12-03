@@ -54,12 +54,21 @@ export function RelationshipMatrix({
 
   // Config first, the registry's default second. Never a literal: a `"factor"`
   // written in here would be exactly the hardcoding the engine forbids.
-  const pairsKind: CitableKind =
-    (typeof stage.config["pairs"] === "string"
-      ? (stage.config["pairs"] as CitableKind)
-      : undefined) ??
-    kind?.pairing?.default_target ??
-    "factor";
+  //
+  // A STRING OR A LIST (a.ix, 2026-12-03). A relate stage may admit more than
+  // one kind now, and THIS view pairs one: its form offers a pool of sources
+  // and a pool of targets, where the axis view lets each endpoint be dragged
+  // from its own ranked list. So the flat fallback offers the FIRST admitted
+  // kind and says so in its own guidance — it is not the screen the mixed set
+  // was built for. Existing rows are unaffected either way: EndpointTrail
+  // reads each endpoint's kind off the row, so one of the other kind is
+  // labelled rather than rendered as a question mark.
+  const pairsKind: CitableKind = (() => {
+    const raw = stage.config["pairs"];
+    if (typeof raw === "string") return raw as CitableKind;
+    if (Array.isArray(raw) && typeof raw[0] === "string") return raw[0] as CitableKind;
+    return kind?.pairing?.default_target ?? "factor";
+  })();
 
   const pairNoun = typeof stage.config["pair_noun"] === "string" ? stage.config["pair_noun"] : pairsKind === "synthesis" ? "theme" : "factor";
   const pairNounPlural =
@@ -258,7 +267,9 @@ export function RelationshipMatrix({
                       canEdit={contributor}
                       onDelete={() => remove.mutate(o.id)}
                       isBusy={remove.isPending}
-                      extraHeader={<EndpointTrail object={o} labelById={labelById} />}
+                      extraHeader={
+                        <EndpointTrail object={o} labelById={labelById} expected={pairsKind} />
+                      }
                     />
                   ))}
                   {cellObjects.length === 0 && (
@@ -345,17 +356,26 @@ interface Endpoint {
 /**
  * `source → target` for an existing relationship.
  *
- * Reads `pairs_kind` off the ROW rather than the stage, so relationships
+ * Reads the endpoint kinds off the ROW rather than the stage, so relationships
  * created when SWOT-TOWS paired factors still render their endpoints instead of
- * two question marks. That matters: they are approved analysis, and a screen
- * that blanks them looks exactly like data loss.
+ * two question marks. That matters: they are analysis somebody did, and a
+ * screen that blanks them looks exactly like data loss.
+ *
+ * PER ENDPOINT since a.ix (2026-12-03), because the two may now differ: the
+ * axes rank notes and themes together, so a pair can be one of each. The badge
+ * therefore names an endpoint whose kind is not the stage's current default,
+ * each separately — a single "factors" badge could not have described a mixed
+ * row, and would have labelled one half correctly and the other silently wrong.
  */
 function EndpointTrail({
   object,
   labelById,
+  expected,
 }: {
   object: WorkObject;
   labelById: Map<string, string>;
+  /** What this stage pairs by default, so only the exceptions are badged. */
+  expected: CitableKind;
 }) {
   const short = (id: string | undefined) => {
     if (!id) return "?";
@@ -363,14 +383,21 @@ function EndpointTrail({
     if (!l) return "?";
     return l.length > 24 ? l.slice(0, 24) + "…" : l;
   };
-  return (
-    <span className="font-mono text-[10px] text-muted-foreground">
-      {object.pairs_kind === "factor" && (
+  const noun = (k: CitableKind | undefined) =>
+    k === "synthesis" ? "theme" : k === "factor" ? "factor" : "";
+  const end = (id: string | undefined, kind: CitableKind | undefined) => (
+    <>
+      {kind && kind !== expected && (
         <span className="mr-1 rounded border border-border px-1 py-px uppercase tracking-wider">
-          factors
+          {noun(kind)}
         </span>
       )}
-      {short(object.source_id)} → {short(object.target_id)}
+      {short(id)}
+    </>
+  );
+  return (
+    <span className="font-mono text-[10px] text-muted-foreground">
+      {end(object.source_id, object.source_kind)} → {end(object.target_id, object.target_kind)}
     </span>
   );
 }

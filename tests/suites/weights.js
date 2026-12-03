@@ -34,6 +34,22 @@ runSuite("weights", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
     const f1 = live[0];
     const f2 = sameCat ?? live[1];
 
+    // THE CALLER'S OWN POOL IS EMPTIED FIRST, and that is a fix rather than
+    // tidying. Every allocation below is an ABSOLUTE value, so the suite only
+    // worked on a board where this participant had never voted: with a pool
+    // already spent on OTHER notes, `PUT value: 4` is correctly refused and
+    // seventeen checks go red about a budget that is working exactly as
+    // specified. Found by seeding a realistic spread of votes to photograph
+    // the TOWS axes — the suite had never met a board somebody had voted on.
+    //
+    // It clears only THIS participant's allocations, and only in the
+    // categories it is about to use, so the group totals other suites read are
+    // left alone.
+    for (const f of live) {
+      if (f.category_key !== f1.category_key && f.category_key !== otherCat?.category_key) continue;
+      await P("PUT", `/workshops/${WS}/factors/${f.id}/vote`, { value: 0 });
+    }
+
     // ---- voting, unchanged ------------------------------------------
     r.section("the vote budget still comes from methodology config");
     let v = await P("GET", `/workshops/${WS}/votes`);

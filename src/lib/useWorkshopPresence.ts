@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 
 // Who is in the workshop RIGHT NOW.
@@ -48,14 +48,94 @@ export interface PresentMember {
   role: string;
   /** When this browser announced itself; used to show "active just now". */
   online_at: string;
+  /**
+   * The notes this browser currently has in hand (UAT b.vi) — dragging, or
+   * open in the editor.
+   *
+   * PRESENCE IS THE RIGHT PLACE FOR A LOCK, and it is the only mechanism here
+   * that satisfies the hardest half of the requirement: "released when the
+   * holder navigates away or drops off the network". Realtime clears a
+   * client's presence when its socket goes, so a closed laptop releases every
+   * note it held with no server-side expiry to tune and no stranded notes. A
+   * lock in a table would need a TTL, a sweeper, and a decision about what to
+   * do with a row whose owner never came back.
+   *
+   * IT STILL CARRIES NO WORKSHOP DATA, which is what keeps the authorization
+   * model intact (CLAUDE.md: the socket carries change notifications only).
+   * An id is a claim about intent, not content: every client dims notes it
+   * ALREADY has from Go, and a note id it has never seen matches nothing and
+   * renders nothing. The worst a bad actor on this channel can do is dim a
+   * note for other people, which is a nuisance and not a disclosure.
+   */
+  holding?: string[];
+  /**
+   * The countdown this person has running, if they are the facilitator who
+   * started one (UAT a.iii).
+   *
+   * ON THE PRESENCE CHANNEL, WITH NO STORED ROW. The requirement is a timer
+   * "the facilitator sets and starts, visible to every participant live", and
+   * it closes nothing — so it is a fact about this minute of the session, in
+   * the same category as which pairing the matrix is focused on. Presence
+   * carries it for free and gives the hard case away: somebody who opens the
+   * board thirty seconds in reads the end time out of the first sync and draws
+   * the right remainder, which a broadcast-only timer could not do.
+   *
+   * It is an END TIME, not a remaining count. Counting down on each client
+   * from a broadcast "5 minutes" would drift apart on slow connections and
+   * disagree in the room; an absolute instant resolves to the same remainder
+   * on every screen. Clock skew between browsers is the trade, and a second
+   * or two of it does not matter for an exercise timer the way a mid-session
+   * restart would.
+   */
+  timer?: { ends_at: string; started_at: string } | null;
+}
+
+/** The countdown the room is watching, as far as this client can see. */
+export interface SessionTimer {
+  endsAt: string;
+  startedAt: string;
+  /** Who started it, for the tooltip. */
+  by: string;
 }
 
 export type PresenceStatus = "connecting" | "live" | "unavailable";
+
+/** Who is holding one note, as far as this client can see. */
+export interface NoteHolder {
+  user_id: string;
+  name: string;
+}
 
 export interface WorkshopPresence {
   status: PresenceStatus;
   present: PresentMember[];
   onlineIds: Set<string>;
+  /**
+   * Note id → the person holding it, EXCLUDING the caller's own holds.
+   *
+   * Excluding your own is the point: a lock exists to tell everybody ELSE that
+   * a note is in use. Dimming the note you are dragging would be the feature
+   * fighting the gesture.
+   */
+  heldByOthers: Map<string, NoteHolder>;
+  /**
+   * Announce, or release, the notes this client has in hand.
+   *
+   * Call with the complete set each time rather than add/remove: a client's
+   * presence payload IS the whole claim, so sending a delta would mean keeping
+   * a parallel copy of what was last sent and hoping the two agree.
+   */
+  setHolding: (noteIds: string[]) => void;
+  /**
+   * The countdown the room is watching, or null when nobody has one running.
+   *
+   * Null is also what a client with no socket sees, deliberately: no timer is
+   * the honest answer when the answer cannot be known, and drawing a stopped
+   * clock would be a guess.
+   */
+  timer: SessionTimer | null;
+  /** Start a countdown ending at this instant, or clear it with null. */
+  setTimer: (endsAt: string | null) => void;
 }
 
 /**
@@ -82,6 +162,41 @@ export function useWorkshopPresence(
   const meRef = useRef(me);
   meRef.current = me;
 
+  // What this client claims to be holding, and the live channel to re-announce
+  // it on. BOTH IN REFS, for the same reason `me` is: `setHolding` is called
+  // from a pointer-move handler, and a state update there would re-render the
+  // whole board mid-drag — the one performance rule `useBoardDrag` exists to
+  // keep (CLAUDE.md: the ghost's transform is written to the node in a rAF
+  // callback, never held in state).
+  const holdingRef = useRef<string[]>([]);
+  const timerRef = useRef<{ ends_at: string; started_at: string } | null>(null);
+  const channelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
+  // Fixed at the first announcement. Re-announcing with `now` on every change
+  // would make "active just now" mean "last touched a note" here and "arrived"
+  // on the roster — two surfaces reading one field differently.
+  const onlineSince = useRef(new Date().toISOString());
+
+  /**
+   * ONE PLACE THAT SENDS THIS CLIENT'S PRESENCE, and every change goes through
+   * it. `channel.track` REPLACES the whole payload, so a second call site that
+   * forgot a field would silently withdraw it — announcing a timer would drop
+   * the notes in hand, releasing somebody's lock as a side effect of starting
+   * a countdown.
+   */
+  const announce = useCallback(() => {
+    const m = meRef.current;
+    const channel = channelRef.current;
+    if (!m || !channel) return;
+    void channel.track({
+      user_id: m.user_id,
+      name: m.name,
+      role: m.role,
+      online_at: onlineSince.current,
+      holding: holdingRef.current,
+      timer: timerRef.current,
+    });
+  }, []);
+
   useEffect(() => {
     if (!workshopId || !me?.user_id) return;
 
@@ -89,6 +204,7 @@ export function useWorkshopPresence(
     const channel = supabase.channel(`workshop:${workshopId}:presence`, {
       config: { presence: { key: me.user_id } },
     });
+    channelRef.current = channel;
 
     channel
       .on("presence", { event: "sync" }, () => {
@@ -108,15 +224,11 @@ export function useWorkshopPresence(
         if (cancelled) return;
         if (s === "SUBSCRIBED") {
           setStatus("live");
-          const m = meRef.current;
-          if (m) {
-            void channel.track({
-              user_id: m.user_id,
-              name: m.name,
-              role: m.role,
-              online_at: new Date().toISOString(),
-            });
-          }
+          // RE-ANNOUNCED FROM THE REFS, never from nothing. A socket that
+          // drops and comes back mid-drag would otherwise announce an empty
+          // hand and release a note the person is still holding, and would
+          // stop a countdown the room is watching.
+          announce();
         } else if (s === "CHANNEL_ERROR" || s === "TIMED_OUT" || s === "CLOSED") {
           setStatus("unavailable");
         }
@@ -124,11 +236,86 @@ export function useWorkshopPresence(
 
     return () => {
       cancelled = true;
+      channelRef.current = null;
       void supabase.removeChannel(channel);
     };
     // me.user_id rather than me: the identity is what the channel keys on, and
     // the display name and role are read through the ref.
   }, [workshopId, me?.user_id]);
 
-  return { status, present, onlineIds: new Set(present.map((p) => p.user_id)) };
+  const setHolding = useCallback(
+    (noteIds: string[]) => {
+      // IDEMPOTENT, because the drag calls this on every pick-up and drop and
+      // a re-announce is a message to every other client in the room.
+      const next = [...new Set(noteIds)].sort();
+      const prev = holdingRef.current;
+      if (next.length === prev.length && next.every((id, i) => id === prev[i])) return;
+      holdingRef.current = next;
+      announce();
+    },
+    [announce],
+  );
+
+  const setTimer = useCallback(
+    (endsAt: string | null) => {
+      timerRef.current = endsAt
+        ? { ends_at: endsAt, started_at: new Date().toISOString() }
+        : null;
+      announce();
+    },
+    [announce],
+  );
+
+  /**
+   * THE ROOM'S COUNTDOWN. Only a facilitator's claim counts, and the most
+   * recently started one wins.
+   *
+   * The role check is the client's own reading of a self-declared field, so it
+   * is an AFFORDANCE and not a boundary — exactly like `visible_to_roles`. It
+   * has nothing to protect: the timer closes nothing and changes no data, so
+   * the worst a participant announcing one could do is show the room a clock
+   * nobody asked for. A boundary here would need an endpoint and a stored row
+   * for a feature whose whole point is that it decides nothing.
+   *
+   * Most-recent wins because that is what a room expects when a second
+   * facilitator restarts the clock: the last person to press start is the one
+   * everybody is now following.
+   */
+  const timer = useMemo((): SessionTimer | null => {
+    let best: SessionTimer | null = null;
+    for (const p of present) {
+      if (p.role !== "facilitator" || !p.timer?.ends_at) continue;
+      const started = p.timer.started_at ?? "";
+      if (!best || started > best.startedAt) {
+        best = { endsAt: p.timer.ends_at, startedAt: started, by: p.name };
+      }
+    }
+    return best;
+  }, [present]);
+
+  const heldByOthers = useMemo(() => {
+    const out = new Map<string, NoteHolder>();
+    for (const p of present) {
+      if (!p.user_id || p.user_id === meRef.current?.user_id) continue;
+      for (const id of p.holding ?? []) {
+        // FIRST CLAIM WINS, deterministically. Two people cannot really hold
+        // one note — the drag gesture is refused for a note somebody else has
+        // — but a brief overlap is possible while two announcements cross, and
+        // a name that flickers between two people is worse than one that is
+        // briefly the wrong one.
+        if (!out.has(id)) out.set(id, { user_id: p.user_id, name: p.name });
+      }
+    }
+    return out;
+  }, [present]);
+
+  return {
+    status,
+    present,
+    onlineIds: new Set(present.map((p) => p.user_id)),
+    heldByOthers,
+    setHolding,
+    timer,
+    setTimer,
+  };
 }

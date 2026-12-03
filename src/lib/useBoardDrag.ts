@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { edgeScroll } from "@/lib/dragScroll";
 
 // Dragging a sticky note on the capture board.
 //
@@ -123,7 +124,23 @@ export function useBoardDrag({ onDrop, allow }: Options) {
     node.style.transform = `translate3d(${p.x - live.current.offsetX}px, ${
       p.y - live.current.offsetY
     }px, 0) rotate(-1.6deg) scale(1.04)`;
+
+    // AUTO-SCROLL (UAT b.iv), from the frame loop and not from pointermove —
+    // see src/lib/dragScroll.ts. It keeps asking for frames while it is
+    // scrolling, so a pointer HELD STILL at a panel's edge goes on scrolling;
+    // without that, reaching the top of a long panel would need the person to
+    // keep jiggling the pointer to generate move events.
+    if (live.current.started && edgeScroll(p.x, p.y)) {
+      live.current.target = resolveTargetRef.current?.(p.x, p.y) ?? live.current.target;
+      setTarget(live.current.target);
+      if (live.current.frame === null) live.current.frame = requestAnimationFrame(paint);
+    }
   }, []);
+
+  // `resolveTarget` is declared below and `paint` is referenced by it, so the
+  // two cannot both be plain consts in one order. A ref breaks the cycle
+  // without making either of them depend on the other's identity.
+  const resolveTargetRef = useRef<((x: number, y: number) => DropTarget | null) | null>(null);
 
   /** Reads the drop zone under a point straight out of the DOM. */
   const resolveTarget = useCallback(
@@ -223,6 +240,7 @@ export function useBoardDrag({ onDrop, allow }: Options) {
     },
     [allow.move, allow.reorder, allow.stack],
   );
+  resolveTargetRef.current = resolveTarget;
 
   const finish = useCallback(
     (commit: boolean) => {

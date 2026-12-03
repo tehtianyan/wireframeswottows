@@ -9,6 +9,7 @@ import { workshopsApi } from "@/lib/api";
 import { BuildBadge } from "@/components/workshop-ui";
 import { DrawerLink } from "@/components/DrawerLink";
 import { ParticipantsPanel } from "@/components/ParticipantsPanel";
+import { SessionTimer } from "./SessionTimer";
 import type { Activity, FactorCategory, MethodologyStage, WorkshopDetail } from "@/lib/api";
 
 // The wrapper every wireframe workspace (§1-10) repeats identically: Activity
@@ -235,6 +236,13 @@ export function StageShell({
                   readOnly={workshop.status === "archived"}
                 />
               </DrawerLink>
+
+              {/* THE COUNTDOWN (UAT a.iii). On the stage header, because the
+                  stage is what is being timed and the header is the one strip
+                  that is on screen whatever the room is doing. A facilitator
+                  gets the control; everybody else gets the clock, and sees
+                  nothing at all when there is no countdown running. */}
+              <SessionTimer canControl={isFacilitator} />
               {assistant}
 
               {/* MARK COMPLETE — the one control behind stage gating.

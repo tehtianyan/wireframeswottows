@@ -11,6 +11,7 @@ import {
   Plus,
   Radio,
   Sparkles,
+  Users,
   WifiOff,
   X,
 } from "lucide-react";
@@ -27,6 +28,7 @@ import { ThemeRating } from "./ThemeRating";
 import { useFactorChannel, type ChannelStatus } from "@/lib/useFactorChannel";
 import { useWorkshopPresenceContext } from "@/lib/workshop-presence";
 import { boardColumns } from "@/lib/grid";
+import { authorColours, authorTint } from "@/lib/authors";
 import type { PresentMember } from "@/lib/useWorkshopPresence";
 import {
   objectKindsApi,
@@ -107,6 +109,29 @@ type ThemeEdit =
   | { kind: "set"; themeId: string; ids: string[] }
   | { kind: "delete"; themeId: string };
 const VIEW_KEY = "swot.captureBoard.view";
+const CLUSTER_KEY = "swot.captureBoard.cluster";
+
+/**
+ * Clustered order: the author's colour slot first, then the board's own order
+ * inside each author's run (UAT b.iii).
+ *
+ * BY COLOUR SLOT, NOT BY NAME OR BY ID. The slot is what the wall shows, so
+ * grouping by it makes the runs match the colours a reader is following — and
+ * because the slots come from the sorted author list, the grouping is stable
+ * between renders without a second sort key to keep in step.
+ *
+ * It does NOT write anything. `board_position` is the facilitator's decision
+ * taken in front of the room; clustering is a way of looking at the wall, and
+ * turning it off puts every note back exactly where they left it.
+ */
+export function clusteredForBoard(
+  slotOf: (f: Factor) => number,
+): (a: Factor, b: Factor) => number {
+  return (a, b) => {
+    const d = slotOf(a) - slotOf(b);
+    return d !== 0 ? d : compareForBoard(a, b);
+  };
+}
 
 /**
  * How wide a sticky note is, stated ONCE.
@@ -216,6 +241,35 @@ export function CaptureBoard({
     }
   };
 
+  /**
+   * CLUSTERING BY CONTRIBUTOR IS A VIEW TOGGLE, OFF BY DEFAULT (UAT b.iii).
+   *
+   * The facilitator's hand-set arrangement is theirs — `board_position` is a
+   * decision taken in front of the room — so a grouping rule must not
+   * overwrite it or become the resting state. Grouping ON is for the one
+   * question clustering answers ("who has contributed, and how much?"), and
+   * leaving it on would quietly undo the tidying somebody did by hand.
+   *
+   * Remembered per browser like the layout, and for the same reason: it is one
+   * viewer's reading comfort, not shared workshop state.
+   */
+  const [clustered, setClustered] = useState(false);
+  useEffect(() => {
+    try {
+      if (window.localStorage.getItem(CLUSTER_KEY) === "1") setClustered(true);
+    } catch {
+      /* private mode, blocked storage: off is the default anyway */
+    }
+  }, []);
+  const chooseClustered = (on: boolean) => {
+    setClustered(on);
+    try {
+      window.localStorage.setItem(CLUSTER_KEY, on ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+  };
+
   const focusedKey = (stage.config["factor_category_key"] as string | undefined) ?? "";
 
   // A facilitator works across the whole wall; everyone else adds to the stage
@@ -290,7 +344,7 @@ export function CaptureBoard({
   // to read presence off the factors channel — a second channel the roster
   // never listened to, so the two surfaces disagreed by construction.
   const { status } = useFactorChannel(workshopId);
-  const { present } = useWorkshopPresenceContext();
+  const { present, heldByOthers, setHolding } = useWorkshopPresenceContext();
 
   const factorsQuery = useQuery({
     queryKey: ["factors", workshopId, "all"],
@@ -326,6 +380,20 @@ export function CaptureBoard({
     [methodology.stages],
   );
   const themeRoute = methodologySynthesizes ? themeKind?.route : undefined;
+
+  /**
+   * MAY THIS PERSON MAKE A THEME? (UAT b.v, 2026-12-03.)
+   *
+   * Asked of the CATALOGUE, never re-derived here. Participants stopped being
+   * theme contributors in this release, and the last time these two statements
+   * were made separately the board offered the stacking gesture for a month
+   * while Go answered 403 — the note sprang back with no explanation, which is
+   * indistinguishable from a broken feature.
+   *
+   * `undefined` while the catalogue is in flight, so the gesture is WITHHELD
+   * rather than offered and then refused. Absent is honest, a guess is not.
+   */
+  const canMakeThemes = Boolean(themeKind?.contributor_roles?.includes(myRole));
 
   const themesQuery = useQuery({
     queryKey: ["objects", workshopId, themeRoute],
@@ -535,6 +603,25 @@ export function CaptureBoard({
    * passing back through Go. This is the client's own mutation, and the
    * refetch in `onSettled` is still the arbiter.
    */
+  /**
+   * RENAMING A THEME FROM THE BOARD (UAT a.vii).
+   *
+   * Its own mutation rather than a third `ThemeEdit` kind: `editThemes` is
+   * about MEMBERSHIP and is optimistic because a note visibly moving is the
+   * gesture. A rename is a word changing in place, so there is no intermediate
+   * frame to hide and nothing to roll back — the refetch confirms it, and an
+   * optimistic title would only add a way for the screen to disagree with the
+   * server about what the theme is called.
+   */
+  const renameTheme = useMutation({
+    mutationFn: (v: { themeId: string; title: string }) =>
+      objectsApi.update(workshopId, themeRoute!, v.themeId, { title: v.title }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["objects", workshopId, themeRoute] });
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
   const editThemes = useMutation({
     mutationFn: async (edits: ThemeEdit[]) => {
       // IN ORDER, AND THE ORDER IS THE RULE: a note joins its new theme
@@ -739,6 +826,50 @@ export function CaptureBoard({
     return { byFactor, members };
   }, [themesQuery.data]);
 
+  /**
+   * WHO IS WHICH COLOUR (UAT b.iii). Computed from the authors of this
+   * WORKSHOP's notes, not of one panel's, which is what makes a person the
+   * same colour on all four grids. See src/lib/authors.ts.
+   */
+  const authorColour = useMemo(
+    () => authorColours(factors.map((f) => f.created_by ?? "")),
+    [factors],
+  );
+  const tintFor = useCallback(
+    (f: Factor) => authorTint(authorColour, f.created_by),
+    [authorColour],
+  );
+  /**
+   * THE KEY TO THE COLOURS, because a colour nobody can decode is decoration.
+   *
+   * Built from the notes themselves rather than from the roster, so it lists
+   * exactly the people whose colours are on this wall — and in the palette's
+   * own order, which is the order the swatches are assigned in, so reading the
+   * legend and reading the wall are the same exercise.
+   */
+  const authorLegend = useMemo(() => {
+    const names = new Map<string, string>();
+    for (const f of factors) {
+      if (f.created_by && !names.has(f.created_by)) {
+        names.set(f.created_by, f.created_by_name ?? "Unknown");
+      }
+    }
+    return [...authorColour.entries()]
+      .filter(([id]) => names.has(id))
+      .map(([id, token]) => ({ id, token, name: names.get(id)! }))
+      .sort((a, b) => a.token.localeCompare(b.token, undefined, { numeric: true }));
+  }, [factors, authorColour]);
+  // The palette slot, for clustering. An unknown author sorts LAST rather than
+  // into slot 0, where it would join whoever holds the first colour.
+  const slotOf = useCallback(
+    (f: Factor) => {
+      const token = f.created_by ? authorColour.get(f.created_by) : undefined;
+      if (!token) return Number.MAX_SAFE_INTEGER;
+      return Number(token.slice("--author-".length));
+    },
+    [authorColour],
+  );
+
   const byCategory = useMemo(() => {
     const m = new Map<string, Factor[]>();
     for (const c of methodology.factor_categories) m.set(c.key, []);
@@ -749,9 +880,10 @@ export function CaptureBoard({
       if (f.state === "archived") continue;
       m.get(f.category_key)?.push(f);
     }
-    for (const list of m.values()) list.sort(compareForBoard);
+    const order = clustered ? clusteredForBoard(slotOf) : compareForBoard;
+    for (const list of m.values()) list.sort(order);
     return m;
-  }, [factors, methodology.factor_categories]);
+  }, [factors, methodology.factor_categories, clustered, slotOf]);
 
   /**
    * One category's wall as a sequence of BLOCKS: a loose note, or a whole
@@ -1021,11 +1153,50 @@ export function CaptureBoard({
    * the person did not touch.
    */
   const carried = useCallback(
-    (factorId: string): string[] =>
-      selected.has(factorId) && selected.size > 1
-        ? orderedSelection.filter((id) => selected.has(id))
-        : [factorId],
-    [selected, orderedSelection],
+    (factorId: string): string[] => {
+      const ids =
+        selected.has(factorId) && selected.size > 1
+          ? orderedSelection.filter((id) => selected.has(id))
+          : [factorId];
+      // A NOTE SOMEBODY ELSE HAS IN HAND IS SKIPPED, not a refusal for the
+      // whole drag (UAT b.vi) — the same choice `planCleanup` and `moveTo`
+      // make for a frozen note, and for the same reason: one busy note in a
+      // selection of eight must not strand the other seven. The note itself
+      // is not draggable, so this only arises through a selection.
+      const free = ids.filter((id) => !heldByOthers.has(id));
+      return free.length > 0 ? free : ids;
+    },
+    [selected, orderedSelection, heldByOthers],
+  );
+
+  /**
+   * THE NOTES THIS BROWSER HAS IN HAND, ANNOUNCED TO THE ROOM (UAT b.vi).
+   *
+   * Driven off `dragging.drag`, which is React state set at LIFT rather than on
+   * every pointer move — so this announces once when a note is picked up and
+   * once when it is put down, and never from inside the drag's rAF loop. The
+   * other half is `editingHeld`, which the notes themselves report as their
+   * editors open and close.
+   *
+   * There is nothing to release on unmount: leaving the board unmounts the
+   * presence provider's consumer and, if the page is left entirely, the socket
+   * closes and Realtime drops the whole claim. That is the property this
+   * mechanism was chosen for.
+   */
+  const [editingHeld, setEditingHeld] = useState<ReadonlySet<string>>(EMPTY_IDS);
+  const onHoldChange = useCallback((factorId: string, held: boolean) => {
+    setEditingHeld((prev) => {
+      if (held === prev.has(factorId)) return prev;
+      const next = new Set(prev);
+      if (held) next.add(factorId);
+      else next.delete(factorId);
+      return next;
+    });
+  }, []);
+  /** Who else has this note, if anybody. Undefined is "nobody known to". */
+  const heldBy = useCallback(
+    (factorId: string) => heldByOthers.get(factorId),
+    [heldByOthers],
   );
 
   /** The theme each carried note is leaving, as one edit per theme. */
@@ -1134,9 +1305,19 @@ export function CaptureBoard({
       // Rearranging the shared wall is the facilitator's job — see the
       // handler's note on why this one is a boundary, not an affordance.
       reorder: facilitator,
-      stack: contributor && Boolean(themeRoute),
+      stack: canMakeThemes && Boolean(themeRoute),
     },
   });
+
+  // Declared here rather than beside `carried` because it reads `dragging`,
+  // which is a `const` below that point — a dependency array referencing it
+  // earlier is a temporal-dead-zone throw at render, not a lint warning.
+  useEffect(() => {
+    const dragged = dragging.drag ? carried(dragging.drag.factorId) : [];
+    setHolding([...dragged, ...editingHeld]);
+    // `carried` changes with the selection, which is exactly when the set of
+    // notes a drag would carry changes, so it belongs in the dependencies.
+  }, [dragging.drag, editingHeld, carried, setHolding]);
 
   const draggedFactor = dragging.drag
     ? factors.find((f) => f.id === dragging.drag!.factorId)
@@ -1171,8 +1352,12 @@ export function CaptureBoard({
         onView={chooseView}
         categoryCount={methodology.factor_categories.length}
         canReorder={facilitator}
-        canStack={contributor && Boolean(themeRoute)}
+        canStack={canMakeThemes && Boolean(themeRoute)}
         themeLabel={themeKind?.label ?? "Theme"}
+        authors={authorLegend}
+        {...(authorColour.size > 1
+          ? { clustered, onClustered: chooseClustered }
+          : {})}
         status={status}
         present={present}
         facilitator={facilitator}
@@ -1217,7 +1402,11 @@ export function CaptureBoard({
             // question the engine deliberately does not answer, so the board
             // declines to decide it here either — and says why, rather than
             // offering a disabled button with no explanation.
-            Boolean(themeRoute) && selectionCategories.size === 1
+            //
+            // AND ONLY FOR SOMEBODY WHO MAY MAKE ONE (b.v): the same catalogue
+            // answer the drag gesture reads, so the two routes to a theme
+            // cannot disagree about who has it.
+            canMakeThemes && Boolean(themeRoute) && selectionCategories.size === 1
           }
           spansCategories={selectionCategories.size > 1}
           onGroup={() => {
@@ -1305,6 +1494,10 @@ export function CaptureBoard({
             scores={scores}
             canAdd={canAddTo(category.key)}
             canMove={contributor}
+            canRestructure={canMakeThemes}
+            tintFor={tintFor}
+            heldBy={heldBy}
+            onHoldChange={onHoldChange}
             open={categoryOpen(category.key)}
             voteFor={voteFor}
             {...(voteDefinition
@@ -1344,6 +1537,7 @@ export function CaptureBoard({
               announceDetach(plan);
               editThemes.mutate([plan]);
             }}
+            onRenameTheme={(themeId, title) => renameTheme.mutate({ themeId, title })}
             savingId={updateFactor.isPending ? updateFactor.variables?.id ?? null : null}
             deletingId={deleteFactor.isPending ? deleteFactor.variables ?? null : null}
           />
@@ -1557,6 +1751,9 @@ function BoardToolbar({
   facilitator,
   selecting,
   onSelecting,
+  authors,
+  clustered,
+  onClustered,
   steps,
   budget,
 }: {
@@ -1576,6 +1773,16 @@ function BoardToolbar({
    */
   selecting?: boolean;
   onSelecting?: (on: boolean) => void;
+  /**
+   * Clustering by contributor (UAT b.iii). Absent when there is nobody to
+   * cluster BY — a wall whose notes are all one person's would offer a toggle
+   * that reorders nothing, which is a control that looks broken rather than
+   * one that is not needed.
+   */
+  clustered?: boolean;
+  onClustered?: (on: boolean) => void;
+  /** Who is which colour (UAT b.iii) — the key to the wall. */
+  authors: { id: string; token: string; name: string }[];
   /** The three-step readout, or undefined when this board has no theming. */
   steps?: FlowStep[];
   /**
@@ -1597,7 +1804,17 @@ function BoardToolbar({
       className="console-panel flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3.5 py-2"
       data-build="live"
     >
-      <p className="order-2 w-full text-[11px] leading-relaxed text-muted-foreground lg:order-none lg:w-auto lg:flex-1">
+      {/* A FLOOR UNDER THE GUIDANCE, OR THE CONTROLS SQUEEZE IT TO A SLIVER.
+          `flex-1` on a wrapping row means "take what is left", and this round
+          added two more controls to the right-hand side — the colour key and
+          the clustering toggle — so what was left was about a quarter of the
+          width and three sentences wrapped to five lines. The floor makes the
+          row WRAP instead, which is what the wrapping was for: the controls
+          drop to their own line and the sentence stays a sentence. Measured
+          against the rendered toolbar, not guessed — and kept below the
+          content column's width so it can never be the thing that overflows,
+          which is the mistake the panel strip's own floor made once. */}
+      <p className="order-2 w-full text-[11px] leading-relaxed text-muted-foreground lg:order-none lg:w-auto lg:min-w-[24rem] lg:flex-1">
         {canStack && (
           <>
             Drop a note <strong className="font-medium text-foreground">onto another</strong> to
@@ -1628,6 +1845,7 @@ function BoardToolbar({
       <div className="flex shrink-0 items-center gap-2.5">
         <LiveState status={status} />
         <Presence present={present} />
+        <AuthorKey authors={authors} />
       </div>
 
       {budget && <BudgetControl budget={budget} />}
@@ -1655,6 +1873,33 @@ function BoardToolbar({
         >
           <CheckSquare className="size-3" />
           Select
+        </button>
+      )}
+
+      {/* CLUSTER BY CONTRIBUTOR — OFF BY DEFAULT (UAT b.iii).
+          A toggle rather than the resting state, because the order it imposes
+          would otherwise sit on top of the arrangement a facilitator set by
+          hand in front of the room. It writes nothing: turning it off puts
+          every note back exactly where they left it. */}
+      {onClustered && (
+        <button
+          type="button"
+          onClick={() => onClustered(!clustered)}
+          aria-pressed={Boolean(clustered)}
+          title={
+            clustered
+              ? "Back to the wall's own order — the arrangement you set by hand"
+              : "Group each person's notes together. Changes only what you see, not the board"
+          }
+          className={cn(
+            "inline-flex shrink-0 items-center gap-1 rounded-sm border border-border px-2 py-1 font-mono text-[10px] uppercase tracking-wider",
+            clustered
+              ? "bg-elevated text-foreground"
+              : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          <Users className="size-3" />
+          By person
         </button>
       )}
 
@@ -1836,6 +2081,41 @@ function LiveState({ status }: { status: ChannelStatus }) {
 }
 
 /** Who is here NOW, per the presence channel. An absent dot is honest; a grey one is a guess. */
+/**
+ * THE KEY TO THE AUTHOR COLOURS (UAT b.iii).
+ *
+ * Swatches, not names: a row of twelve names would be most of the toolbar, and
+ * the note itself already carries its author's initials — this answers "whose
+ * colour is that?" and the note answers "whose note is this?". The full names
+ * are in the tooltip, which is where the first question is actually asked.
+ *
+ * ABSENT FOR ONE AUTHOR, because a key with a single entry explains nothing:
+ * every note on the wall is that colour. Same reasoning as withholding the
+ * clustering toggle in that case.
+ */
+function AuthorKey({ authors }: { authors: { id: string; token: string; name: string }[] }) {
+  if (authors.length < 2) return null;
+  return (
+    <span
+      className="flex items-center gap-1"
+      title={`Note colours: ${authors.map((a) => a.name).join(", ")}`}
+    >
+      <span className="label-caps text-[9px] text-muted-foreground">by</span>
+      {authors.slice(0, 8).map((a) => (
+        <span
+          key={a.id}
+          aria-label={a.name}
+          className="size-2.5 rounded-full border border-border/60"
+          style={{ background: `var(${a.token})` }}
+        />
+      ))}
+      {authors.length > 8 && (
+        <span className="font-mono text-[10px] text-muted-foreground">+{authors.length - 8}</span>
+      )}
+    </span>
+  );
+}
+
 function Presence({ present }: { present: PresentMember[] }) {
   if (present.length === 0) return null;
   return (
@@ -1876,6 +2156,10 @@ function Quadrant({
   scores,
   canAdd,
   canMove,
+  canRestructure,
+  tintFor,
+  heldBy,
+  onHoldChange,
   open,
   voteFor,
   voteState,
@@ -1891,6 +2175,7 @@ function Quadrant({
   onDelete,
   onMoveTo,
   onRemoveFromTheme,
+  onRenameTheme,
   renderThemeRating,
   savingId,
   deletingId,
@@ -1905,6 +2190,14 @@ function Quadrant({
   scores: Map<string, NoteScore>;
   canAdd: boolean;
   canMove: boolean;
+  /** May the caller change what a theme is made of? See b.v on ThemeStack. */
+  canRestructure: boolean;
+  /** One note's colour — its AUTHOR's hue on this board (UAT b.iii). */
+  tintFor: (f: Factor) => string;
+  /** Who else has a note in hand, if anybody (UAT b.vi). */
+  heldBy: (factorId: string) => { name: string } | undefined;
+  /** A note reporting its editor opening or closing, so the room can see it. */
+  onHoldChange: (factorId: string, held: boolean) => void;
   /** The caller's vote on one note, or null when voting does not apply here. */
   voteFor: (f: Factor) => NoteVote | null;
   /**
@@ -1945,6 +2238,8 @@ function Quadrant({
   onDelete: (id: string) => void;
   onMoveTo: (factorId: string, categoryKey: string) => void;
   onRemoveFromTheme: (themeId: string, factorId: string) => void;
+  /** Renames a theme from the board itself (UAT a.vii). */
+  onRenameTheme: (themeId: string, title: string) => void;
   savingId: string | null;
   deletingId: string | null;
 }) {
@@ -2084,6 +2379,9 @@ function Quadrant({
                 key={block.factor.id}
                 factor={block.factor}
                 category={category}
+                authorTint={tintFor(block.factor)}
+                heldBy={heldBy(block.factor.id)}
+                onHoldChange={onHoldChange}
                 canEdit={canMove}
                 canMove={canMove}
                 score={scores.get(block.factor.id) ?? null}
@@ -2126,7 +2424,15 @@ function Quadrant({
                   category={category}
                   scores={scores}
                   canEdit={canMove}
-                  canMove={canMove}
+                  // TAKING A NOTE OUT OF A THEME IS EDITING THE THEME, not
+                  // moving a note (UAT b.v). A participant may still edit and
+                  // move notes; they may no longer change what a theme is made
+                  // of, so this reads the theme rule and `canEdit` above goes
+                  // on reading the note rule. Two different questions.
+                  canMove={canRestructure}
+                  tintFor={tintFor}
+                  heldBy={heldBy}
+                  onHoldChange={onHoldChange}
                   voteFor={voteFor}
                   isTarget={target?.kind === "theme" && target.themeId === block.theme.id}
                   draggingId={drag?.factorId ?? null}
@@ -2141,6 +2447,7 @@ function Quadrant({
                   onDragHandle={onDragHandle}
                   onSave={onSave}
                   onRemove={(factorId) => onRemoveFromTheme(block.theme.id, factorId)}
+                  onRename={onRenameTheme}
                   rating={renderThemeRating?.(block.theme)}
                   savingId={savingId}
                 />
@@ -2279,6 +2586,9 @@ function ThemeStack({
   factors,
   category,
   scores,
+  tintFor,
+  heldBy,
+  onHoldChange,
   voteFor,
   canEdit,
   canMove,
@@ -2291,6 +2601,7 @@ function ThemeStack({
   onDragHandle,
   onSave,
   onRemove,
+  onRename,
   rating,
   savingId,
 }: {
@@ -2298,6 +2609,11 @@ function ThemeStack({
   factors: Factor[];
   category: FactorCategory;
   scores: Map<string, NoteScore>;
+  /** One note's colour — its author's hue, the same as outside the stack. */
+  tintFor: (f: Factor) => string;
+  /** The same lock rules as outside the stack — see StickyNote's `heldBy`. */
+  heldBy: (factorId: string) => { name: string } | undefined;
+  onHoldChange: (factorId: string, held: boolean) => void;
   /** Same control as on a loose note: being in a theme does not change the vote. */
   voteFor: (f: Factor) => NoteVote | null;
   canEdit: boolean;
@@ -2315,10 +2631,28 @@ function ThemeStack({
   onDragHandle: (f: Factor, e: React.PointerEvent, el: HTMLElement) => void;
   onSave: (id: string, input: { title: string; description: string }) => void;
   onRemove: (factorId: string) => void;
+  /** Renames the theme itself (UAT a.vii). */
+  onRename: (themeId: string, title: string) => void;
   savingId: string | null;
 }) {
   const tint = `var(--${category.color_token})`;
   const withdrawn = theme.state === "archived";
+
+  const [renaming, setRenaming] = useState(false);
+  const [draft, setDraft] = useState(theme.title ?? "");
+  function commitRename() {
+    setRenaming(false);
+    const next = draft.trim();
+    // AN EMPTY NAME IS A CANCEL, not a rename to nothing. A theme's title is
+    // its claim about the notes it groups and the column is NOT NULL, so the
+    // server would refuse it — the board declines to send a request it knows
+    // the answer to and puts the old name back.
+    if (!next || next === (theme.title ?? "")) {
+      setDraft(theme.title ?? "");
+      return;
+    }
+    onRename(theme.id, next);
+  }
 
   return (
     <div
@@ -2337,9 +2671,53 @@ function ThemeStack({
       <div className="mb-2 flex items-start justify-between gap-2">
         <div className="flex min-w-0 items-start gap-1.5">
           <Layers className="mt-0.5 size-3 shrink-0" style={{ color: tint }} />
-          <span className="min-w-0 break-words text-xs font-semibold leading-snug">
-            {theme.title ?? "(untitled theme)"}
-          </span>
+          {/* RENAMING A THEME, WHERE THE THEME IS (UAT a.vii).
+              It was only possible on the Synthesis stage, so a facilitator who
+              named a stack badly in the middle of a session had to leave the
+              board to fix a word. The name IS the theme's claim about its
+              notes, so it belongs beside them.
+              Click-to-edit, the same gesture a note uses, for the same reason:
+              there is nothing else a title could usefully do when pressed.
+              Gated on `canMove`, which ThemeStack is handed as the
+              may-restructure answer — renaming a theme is changing the theme,
+              which is the rule b.v moved. */}
+          {renaming ? (
+            <input
+              autoFocus
+              value={draft}
+              maxLength={MAX_OBJECT_TITLE}
+              onChange={(e) => setDraft(e.target.value)}
+              onBlur={commitRename}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  commitRename();
+                }
+                if (e.key === "Escape") {
+                  setDraft(theme.title ?? "");
+                  setRenaming(false);
+                }
+              }}
+              aria-label="Rename this theme"
+              className="min-w-0 flex-1 bg-transparent text-xs font-semibold leading-snug outline-none"
+            />
+          ) : canMove && !withdrawn ? (
+            <button
+              type="button"
+              onClick={() => {
+                setDraft(theme.title ?? "");
+                setRenaming(true);
+              }}
+              title="Rename this theme"
+              className="min-w-0 break-words text-left text-xs font-semibold leading-snug hover:underline"
+            >
+              {theme.title ?? "(untitled theme)"}
+            </button>
+          ) : (
+            <span className="min-w-0 break-words text-xs font-semibold leading-snug">
+              {theme.title ?? "(untitled theme)"}
+            </span>
+          )}
         </div>
         <span className="shrink-0 font-mono text-[10px] tabular-nums text-muted-foreground">
           {factors.length}
@@ -2369,6 +2747,9 @@ function ThemeStack({
             <StickyNote
               factor={f}
               category={category}
+              authorTint={tintFor(f)}
+              heldBy={heldBy(f.id)}
+              onHoldChange={onHoldChange}
               canEdit={canEdit}
               // A NOTE IN A THEME CAN BE LIFTED OUT. It used to be fixed in
               // place, on the reasoning that its position belongs to its

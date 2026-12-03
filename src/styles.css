@@ -141,6 +141,33 @@
   --category-10: oklch(0.77 0.15 111);
   --category-11: oklch(0.78 0.14 65);
   --category-12: oklch(0.68 0.16 6);
+  /* A COLOUR PER PERSON (UAT b.iii). A note takes its AUTHOR's hue on the
+     capture board; the category survives as the panel's heading and label.
+     Twelve, assigned by roster position, so a room of any realistic size gets
+     distinct colours — see src/lib/authors.ts for why position and not a hash.
+
+     ITS OWN PALETTE, NOT THE CATEGORY ONE. Both appear on the same screen, so
+     sharing twelve hues between them would put a note the exact colour of a
+     different panel's heading and mean nothing by it. These sit at a LOWER
+     lightness and HIGHER chroma than the category hues at the same angles, so
+     an author colour reads as a different kind of thing even where the hue is
+     close.
+
+     DEFINED PER MODE, NOT PER SKIN — the same decision as --success and the
+     SWOT hues. Which person is which colour must not change because somebody
+     picked a warmer palette. */
+  --author-1: oklch(0.66 0.18 262);
+  --author-2: oklch(0.68 0.17 200);
+  --author-3: oklch(0.69 0.18 140);
+  --author-4: oklch(0.74 0.17 92);
+  --author-5: oklch(0.66 0.19 46);
+  --author-6: oklch(0.64 0.19 334);
+  --author-7: oklch(0.65 0.19 298);
+  --author-8: oklch(0.67 0.18 231);
+  --author-9: oklch(0.68 0.18 169);
+  --author-10: oklch(0.72 0.18 115);
+  --author-11: oklch(0.73 0.17 69);
+  --author-12: oklch(0.62 0.20 10);
   --strength: oklch(0.72 0.15 158);
   --weakness: oklch(0.68 0.16 30);
   --opportunity: oklch(0.72 0.13 232);
@@ -251,6 +278,22 @@
   --category-10: oklch(0.52 0.14 111);
   --category-11: oklch(0.54 0.14 65);
   --category-12: oklch(0.52 0.16 6);
+  /* The day half of the author palette — see the night block for the reasoning.
+     Darker than the category hues at the same angles, for the same reason they
+     are lighter than them at night: an author colour has to stay telling apart
+     from a category wash on either ground. */
+  --author-1: oklch(0.44 0.17 262);
+  --author-2: oklch(0.44 0.16 200);
+  --author-3: oklch(0.42 0.17 140);
+  --author-4: oklch(0.49 0.16 92);
+  --author-5: oklch(0.46 0.18 46);
+  --author-6: oklch(0.44 0.18 334);
+  --author-7: oklch(0.45 0.18 298);
+  --author-8: oklch(0.44 0.17 231);
+  --author-9: oklch(0.42 0.17 169);
+  --author-10: oklch(0.46 0.17 115);
+  --author-11: oklch(0.48 0.17 69);
+  --author-12: oklch(0.46 0.19 10);
   --strength: oklch(0.52 0.14 158);
   --weakness: oklch(0.55 0.16 30);
   --opportunity: oklch(0.54 0.13 232);

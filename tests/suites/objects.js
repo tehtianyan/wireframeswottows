@@ -61,9 +61,24 @@ runSuite("objects", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
       "...whose PLATFORM default is factors", relKind?.pairing?.default_target);
     const relStage = (await F("GET", `/workshops/${WS}`)).data?.methodology?.stages
       ?.find((s) => s.stage_type === "relate");
-    r.ok(relStage?.config?.pairs === "synthesis",
+    // A LIST OR A STRING, AND THE CLAIM IS ABOUT NEITHER SPELLING. `"pairs"`
+    // became a list in UAT a.ix so one stage can admit notes AND themes; the
+    // string form is still what three deployed methodologies carry and still
+    // works. What is asserted is the relationship: this stage overrides the
+    // platform default, and it admits the kind the registry does NOT default
+    // to. Pinning "synthesis" was already flagged as a trap one methodology
+    // along; pinning `["synthesis","factor"]` would be the same trap again.
+    const admits = Array.isArray(relStage?.config?.pairs)
+      ? relStage.config.pairs
+      : relStage?.config?.pairs
+        ? [relStage.config.pairs]
+        : [];
+    r.ok(admits.length > 0 && admits.includes("synthesis"),
       "...and this methodology's relate stage overrides it in CONFIG, with no code",
-      relStage?.config?.pairs);
+      JSON.stringify(relStage?.config?.pairs));
+    r.ok(admits.some((k) => k !== relKind?.pairing?.default_target),
+      "...admitting a kind the platform default is not, which is what makes it an override",
+      `${JSON.stringify(admits)} vs default ${relKind?.pairing?.default_target}`);
 
     r.section("the traceability chain, end to end");
     const factors = (await F("GET", `/workshops/${WS}/factors`)).data;
@@ -143,8 +158,11 @@ runSuite("objects", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
     // 2026-11-06 pair factors and are approved analysis; reading the pair kind
     // from the stage's current config would render every one of them with two
     // empty endpoints — work appearing to have been lost.
-    r.ok(relRow?.pairs_kind === "synthesis",
-      "and reports the KIND of its endpoints, per row", relRow?.pairs_kind);
+    // PER ENDPOINT since a.ix: the axes rank notes and themes together, so a
+    // pair may be one of each and one field per ROW could not have said so.
+    r.ok(relRow?.source_kind === "synthesis" && relRow?.target_kind === "synthesis",
+      "and reports the KIND of EACH endpoint, per row",
+      `${relRow?.source_kind}->${relRow?.target_kind}`);
     r.ok(relRow?.fields?.narrative === "n",
       "relationship round-trips narrative (it has no description column)");
 
@@ -188,19 +206,56 @@ runSuite("objects", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
       "...and the refusal names the categories it spans, not just 'invalid'",
       spanning.error?.message);
 
-    // WRONG KIND IS NOT WRONG WORKSHOP. A factor id here used to be refused
-    // with "Both themes must belong to this workshop" — the factor IS in the
-    // workshop, so that sends somebody checking membership for a problem that
-    // is really "this stage pairs themes now".
-    const wrongKind = await F("POST", `/workshops/${WS}/relationships`, {
+    // A MIXED PAIR IS THE POINT OF a.ix, and this check used to assert the
+    // opposite. "Only the top three rated items per grid carry into the TOWS
+    // matrix headers... and [the matrix must] accept both notes and themes as
+    // the ranked items" — ranked together, a strength axis can offer two notes
+    // and one theme while the opportunity axis offers three themes, so the
+    // pair the room drags out is a NOTE against a THEME. The old assertion was
+    // correct for a stage admitting one kind and is now a statement about the
+    // old product, so it is inverted rather than deleted.
+    const mixed = await F("POST", `/workshops/${WS}/relationships`, {
       source_id: strength.id, target_id: oTheme.id, relationship_type_key: "so",
     });
-    r.ok(!wrongKind.success, "a factor is refused where the stage pairs themes",
-      wrongKind.error?.message);
-    r.ok(/is a factor/i.test(wrongKind.error?.message ?? "") &&
-      !/belong to this workshop/i.test(wrongKind.error?.message ?? ""),
-      "...and the refusal says it is the wrong KIND, not the wrong workshop",
-      wrongKind.error?.message);
+    r.ok(mixed.success, "a NOTE paired against a THEME is accepted — the a.ix mixed set",
+      mixed.error?.message);
+    if (mixed.data) created.relationships.push(mixed.data.id);
+    const mixedRow = (await F("GET", `/workshops/${WS}/relationships`)).data
+      .find((x) => x.id === mixed.data?.id);
+    r.ok(mixedRow?.source_kind === "factor" && mixedRow?.target_kind === "synthesis",
+      "...and each endpoint reports its own kind, which is why one field per row could not do",
+      `${mixedRow?.source_kind}->${mixedRow?.target_kind}`);
+    r.ok(mixedRow?.source_id === strength.id && mixedRow?.target_id === oTheme.id,
+      "...with BOTH endpoints readable — the scanner reads the two halves separately now",
+      `${mixedRow?.source_id ? "src" : "no src"}/${mixedRow?.target_id ? "tgt" : "no tgt"}`);
+
+    // AND THE CATEGORY RULE STILL BITES ACROSS KINDS. Without this, "a mixed
+    // pair is accepted" would pass just as happily if resolvePairing had
+    // stopped checking categories for the second endpoint.
+    const mixedWrongCat = await F("POST", `/workshops/${WS}/relationships`, {
+      source_id: strength.id, target_id: oTheme.id, relationship_type_key: "wo",
+    });
+    r.ok(!mixedWrongCat.success,
+      "...and a strength NOTE is still refused in a WO cell, so the category rule survived the mix",
+      mixedWrongCat.error?.message);
+
+    // AN ID THAT IS NEITHER KIND IS STILL REFUSED, and still not reported as a
+    // membership problem. The insight below is in this workshop, so "must
+    // belong to this workshop" would be the confidently wrong message this
+    // branch exists to avoid.
+    const neither = await F("POST", `/workshops/${WS}/relationships`, {
+      source_id: ins.data.id, target_id: oTheme.id, relationship_type_key: "so",
+    });
+    r.ok(!neither.success, "an insight id is refused as an endpoint", neither.error?.message);
+    // THE REFUSAL NAMES BOTH KINDS, in the registry's own nouns — the same
+    // words every other pairing refusal uses ("The source is a factor, …"),
+    // so the vocabulary is one vocabulary. The point is that it names TWO:
+    // the previous message was built on there being exactly one admitted
+    // noun, and with a mixed set it would have named one of two and sent
+    // somebody looking for a rule that is not there.
+    r.ok(/factors and themes|themes and factors/i.test(neither.error?.message ?? ""),
+      "...and the refusal names what the stage DOES pair, both kinds of it",
+      neither.error?.message);
 
     r.section("citation rules come from the registry");
     const illegal = await F("POST", `/workshops/${WS}/syntheses`, {
@@ -290,36 +345,51 @@ runSuite("objects", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
     r.section("who may write an object is PER KIND (UAT 2026-11-14)");
     // ================================================================
     //
-    // One list governed every kind and it refused participants, while the
-    // capture board offered them the stacking gesture — so dragging one note
-    // onto another, naming the theme and getting a 403 was the shipped
-    // behaviour. The participant flow had made grouping their job on
-    // 2026-11-06 and the server was never told.
+    // THE DIRECTION CHANGED AGAIN, AND THE ANSWER IS STILL "PER KIND".
     //
-    // BOTH HALVES ARE ASSERTED. A check that only proved a participant can now
-    // make a theme would pass just as happily if the rule had been deleted
-    // outright, which is the thing that must not happen: an insight is a claim
-    // about the evidence and a recommendation commits the organisation to
-    // work, so App Spec §3.17 still holds for those.
+    // Who may write a kind has been wrong in both directions here. One list
+    // governed every kind and refused participants while the capture board
+    // offered them the stacking gesture, so dragging one note onto another and
+    // naming the theme got a 403 — fixed on 2026-11-14 by opening `synthesis`.
+    // UAT b.v then reversed the product decision: "participants no longer
+    // create themes", confirmed against the 6 November one. So `synthesis`
+    // closes again, and the board withholds the gesture to match.
+    //
+    // WHAT IS ASSERTED IS THE CATALOGUE, NOT A ROLE LIST WRITTEN HERE. A list
+    // restated in a test agrees with itself and not with the server — the
+    // failure mode is a board offering a gesture Go refuses, which is the
+    // defect this section was written for in the first place. So the refusal
+    // is checked against what `/object-kinds` says, and the two must agree.
+    const kindRows = (await F("GET", `/object-kinds`)).data ?? [];
+    const synKind = kindRows.find((k) => k.key === "synthesis");
+    r.ok(Array.isArray(synKind?.contributor_roles) && synKind.contributor_roles.length > 0,
+      "the catalogue states who may write a theme, RESOLVED — never null for the client to guess",
+      JSON.stringify(synKind?.contributor_roles));
+    r.ok(!synKind?.contributor_roles?.includes("participant"),
+      "a participant is not a theme contributor (UAT b.v) — themes are read-only for them",
+      JSON.stringify(synKind?.contributor_roles));
+
     const pTheme = await P("POST", `/workshops/${WS}/syntheses`, {
       title: "VERIFY participant theme",
       evidence: {},
     });
     r.ok(
-      pTheme.success,
-      "a participant can create a theme — the gesture the capture board offers",
-      pTheme.error?.message,
+      !pTheme.success && pTheme.error.code === "FORBIDDEN",
+      "...and the server refuses them, so the board's withheld gesture matches the rule",
+      pTheme.error?.message ?? `created ${pTheme.data?.id}`,
     );
     if (pTheme.success) created.syntheses.push(pTheme.data.id);
 
-    // ...and can go on editing the one they made, or the drop that adds a
-    // second note to an existing stack fails where the first one worked.
-    if (pTheme.success) {
-      const pEdit = await P("PATCH", `/workshops/${WS}/syntheses/${pTheme.data.id}`, {
-        title: "VERIFY participant theme renamed",
-      });
-      r.ok(pEdit.success, "...and can rename it", pEdit.error?.message);
-    }
+    // AND IT IS STILL PER KIND, not one list again. Without this the change
+    // would read as "the roles were widened back to the old single list", and
+    // the next kind added would silently inherit whatever that list said.
+    const kindRoles = new Map(kindRows.map((k) => [k.key, JSON.stringify(k.contributor_roles)]));
+    r.ok(kindRoles.size >= 5, "every registry kind reports its contributors", kindRoles.size);
+    r.ok(
+      [...kindRoles.values()].every((v) => v && v !== "null"),
+      "...and none of them reports null, which a client would have to interpret",
+      [...kindRoles.entries()].map(([k, v]) => `${k}:${v}`).join(" "),
+    );
 
     const pInsight = await P("POST", `/workshops/${WS}/insights`, {
       title: "VERIFY participant insight",

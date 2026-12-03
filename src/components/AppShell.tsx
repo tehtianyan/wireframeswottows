@@ -31,6 +31,7 @@ import { BrandMark, useBrand } from "@/components/BrandMark";
 import { useUiPrefs } from "@/lib/ui-prefs";
 import { workshopsApi, type Workshop } from "@/lib/api";
 import { supabase } from "@/integrations/supabase/client";
+import { signingOutDeliberately } from "@/lib/session-end";
 
 
 
@@ -170,7 +171,18 @@ export function AppShell({ children }: { children: ReactNode }) {
               {email ?? "Signed in"}
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={() => void supabase.auth.signOut()}>Log out</DropdownMenuItem>
+            {/* ANNOUNCED BEFORE IT HAPPENS (UAT c.iii). Supabase emits the
+                same `SIGNED_OUT` event for a deliberate log-out and for an
+                expiry, so without this the sign-in page would greet somebody
+                who just pressed Log out with "your session expired". */}
+            <DropdownMenuItem
+              onClick={() => {
+                signingOutDeliberately();
+                void supabase.auth.signOut();
+              }}
+            >
+              Log out
+            </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       </header>

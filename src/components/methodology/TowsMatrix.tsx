@@ -336,11 +336,26 @@ export function TowsMatrix({
     return out;
   }, [grid]);
 
-  // null is the full matrix. Deliberately NOT persisted: which pairing the
-  // room is on is a fact about this minute of the session, and a facilitator
-  // returning tomorrow should see the whole board rather than wherever they
-  // happened to stop.
-  const [focusIdx, setFocusIdx] = useState<number | null>(null);
+  /**
+   * null is the full matrix. Deliberately NOT persisted: which pairing the
+   * room is on is a fact about this minute of the session, and a facilitator
+   * returning tomorrow should see the whole board rather than wherever they
+   * happened to stop.
+   *
+   * THE DEFAULT DEPENDS ON THE ROLE (UAT b.x / a.ix, 2026-12-03): "Participants
+   * see one pairing at a time by default; facilitators see the full grid by
+   * default." A facilitator is running the session and needs to see where it is
+   * going; everybody else is working on the pairing in front of them, and the
+   * full grid was what "too overwhelming" was about.
+   *
+   * IT IS A DEFAULT, NOT A RESTRICTION. The control stays on the header for
+   * everyone — a participant who wants the whole grid presses it, and a
+   * facilitator who wants one pairing presses it. Hiding the switch would make
+   * the two roles see different products rather than different first screens.
+   */
+  const [focusIdx, setFocusIdx] = useState<number | null>(
+    workshop.my_role === "facilitator" ? null : 0,
+  );
   const focused = focusIdx !== null && focusIdx >= 0 && focusIdx < cells.length
     ? cells[focusIdx]!
     : null;
@@ -352,12 +367,94 @@ export function TowsMatrix({
     return { cols: [focused.col], rows: [focused.row], at: grid.at };
   }, [grid, focused]);
 
-  /** Themes, with the category derived from the notes they cite. */
-  const themesByCategory = useMemo(() => {
-    const categoryKeyOf = new Map((factorsQuery.data ?? []).map((f) => [f.id, f.category_key]));
-    const titleOf = new Map((factorsQuery.data ?? []).map((f) => [f.id, f.title]));
-    const out = new Map<string, ThemeOnAxis[]>();
+  /**
+   * THE AXES RANK NOTES AND THEMES TOGETHER (UAT a.ix, 2026-12-03).
+   *
+   * The vote is the only figure the two have in common. A theme also carries a
+   * 1-5 priority from the participant flow, and a note never does — ranking a
+   * mean against a total would be comparing two different things and calling
+   * the bigger number the winner. So a theme's score is THE SUM OF ITS NOTES',
+   * which is the room's own arithmetic: grouping notes does not change how many
+   * votes they attracted.
+   *
+   * THE WEIGHT IS FOUND BY SHAPE, NEVER BY KEY. `vote` is SWOT-TOWS'
+   * vocabulary; what this screen needs is "the factor weight that spreads a
+   * budget", which is what `constraint_type === "budget"` says. A literal here
+   * would be the bug `pkg/weights` forbids, one screen along.
+   */
+  const voteWeight = useMemo(
+    () =>
+      (weightsQuery.data?.definitions ?? []).find(
+        (d) => d.applies_to === "factor" && d.constraint_type === "budget",
+      ),
+    [weightsQuery.data],
+  );
+
+  const factorScore = useMemo(() => {
+    const m = new Map<string, { value: number; voters: number }>();
+    if (!voteWeight) return m;
+    for (const t of weightsQuery.data?.totals ?? []) {
+      if (t.weight_key !== voteWeight.key) continue;
+      m.set(t.object_id, { value: t.value, voters: t.voters });
+    }
+    return m;
+  }, [weightsQuery.data, voteWeight]);
+
+  /** Every pairable item of each category, ranked — notes and themes. */
+  const itemsByCategory = useMemo(() => {
+    const factors = factorsQuery.data ?? [];
+    const categoryKeyOf = new Map(factors.map((f) => [f.id, f.category_key]));
+    const titleOf = new Map(factors.map((f) => [f.id, f.title]));
+    const out = new Map<string, AxisItem[]>();
     for (const c of categories) out.set(c.id, []);
+
+    // A note already grouped into a theme is NOT offered separately. It would
+    // otherwise appear twice on one axis — once on its own and once inside its
+    // theme — and pairing both would record the same note's strength twice in
+    // the same quadrant. Grouping it was a decision to treat it as part of
+    // something bigger.
+    //
+    // ONLY WHERE THE THEME IS ACTUALLY DRAWN, and that qualifier was missing
+    // in the first version — found by LOOKING at the matrix, with every check
+    // green. A theme spanning two categories has no single axis to sit on, so
+    // it is listed at the foot rather than placed; excluding its notes as
+    // "grouped" as well meant they appeared NOWHERE, and a note that is on the
+    // wall but cannot be reached from the only screen that can pair anything
+    // is work that has silently disappeared. Same shape as the note in a
+    // cross-category stack being drawn twice on the capture board, from the
+    // other side.
+    const placeable = new Set<string>();
+    for (const t of themesQuery.data ?? []) {
+      if (!LIVE_STATES.has(t.state)) continue;
+      const ids = t.evidence.factor ?? [];
+      const keys = new Set(
+        ids.map((id) => categoryKeyOf.get(id)).filter((k): k is string => Boolean(k)),
+      );
+      if (keys.size === 1) placeable.add(t.id);
+    }
+    const grouped = new Set<string>();
+    for (const t of themesQuery.data ?? []) {
+      if (!LIVE_STATES.has(t.state) || !placeable.has(t.id)) continue;
+      for (const id of t.evidence.factor ?? []) grouped.add(id);
+    }
+
+    for (const f of factors) {
+      if (!LIVE_STATES.has(f.state)) continue;
+      if (grouped.has(f.id)) continue;
+      const catId = categoryIdByKey.get(f.category_key);
+      if (!catId) continue;
+      const s = factorScore.get(f.id);
+      out.get(catId)?.push({
+        id: f.id,
+        kind: "factor",
+        title: f.title,
+        notes: [],
+        categoryId: catId,
+        score: s?.value ?? 0,
+        voters: s?.voters ?? 0,
+      });
+    }
+
     for (const t of themesQuery.data ?? []) {
       if (!LIVE_STATES.has(t.state)) continue;
       const noteIds = t.evidence.factor ?? [];
@@ -371,13 +468,43 @@ export function TowsMatrix({
       if (!catId) continue;
       out.get(catId)?.push({
         id: t.id,
+        kind: "synthesis",
         title: t.title ?? "(untitled theme)",
         notes: noteIds.map((id) => titleOf.get(id) ?? "").filter(Boolean),
         categoryId: catId,
+        score: noteIds.reduce((n, id) => n + (factorScore.get(id)?.value ?? 0), 0),
+        // A SUM ACROSS NOTES HAS NO CONTRIBUTOR COUNT. One person who voted on
+        // three of a theme's notes is one contributor, and per-object voters
+        // cannot be added without counting them three times. So the theme's
+        // second number is what the total is MADE OF — its notes — and the
+        // count it cannot know is not claimed. Same rule as the presence dot:
+        // absent is honest, a guess is not.
+        voters: 0,
       });
     }
+
+    for (const list of out.values()) {
+      list.sort((a, b) => b.score - a.score || a.title.localeCompare(b.title));
+    }
     return out;
-  }, [themesQuery.data, factorsQuery.data, categories, categoryIdByKey]);
+  }, [themesQuery.data, factorsQuery.data, categories, categoryIdByKey, factorScore]);
+
+  /**
+   * HOW MANY ITEMS AN AXIS LEADS WITH. Config, with a stated default: three is
+   * the number this room asked for and it is a number about four categories —
+   * a methodology with nine would be a different conversation.
+   */
+  const axisTop = useMemo(() => {
+    const raw = stage.config["axis_top"];
+    const n = typeof raw === "number" ? raw : Number.NaN;
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  }, [stage.config]);
+
+  // What the axes hold, in the methodology's own word. "item" once a stage
+  // admits both notes and themes; the configured noun either way, so this
+  // file still names nothing.
+  const pairNoun =
+    typeof stage.config["pair_noun"] === "string" ? stage.config["pair_noun"] : "item";
 
   const unplaceableThemes = useMemo(() => {
     const categoryKeyOf = new Map((factorsQuery.data ?? []).map((f) => [f.id, f.category_key]));
@@ -468,7 +595,7 @@ export function TowsMatrix({
     [types],
   );
 
-  const pairDrag = usePointerDrag<ThemeOnAxis, { typeId: string; role: "source" | "target" }>({
+  const pairDrag = usePointerDrag<AxisItem, { typeId: string; role: "source" | "target" }>({
     hitTest: useCallback(
       (x, y, src) => {
         for (const el of document.elementsFromPoint(x, y)) {
@@ -486,7 +613,7 @@ export function TowsMatrix({
       [],
     ),
     onDrop: useCallback(
-      (src: ThemeOnAxis, tgt: { typeId: string; role: "source" | "target" }) => {
+      (src: AxisItem, tgt: { typeId: string; role: "source" | "target" }) => {
         const type = types.find((t) => t.id === tgt.typeId);
         if (!type) return;
         setPending((prev) => {
@@ -669,7 +796,7 @@ export function TowsMatrix({
             <>
               Working on <strong className="font-medium text-foreground">{focused.type.name}</strong>{" "}
               only — just {focused.col.name.toLowerCase()} and {focused.row.name.toLowerCase()} are
-              on the axes. Drag one theme from each edge into the cell to pair them.
+              on the axes. Drag one {pairNoun} from each edge into the cell to pair them.
               {actionsConfig && (
                 <>
                   {" "}
@@ -680,7 +807,10 @@ export function TowsMatrix({
             </>
           ) : (
             <>
-              Drag a theme from the top edge and one from the left edge into a cell to pair them.
+              Drag {axisTop > 0 ? "one of the top-rated " : "a "}
+              {pairNoun}
+              {axisTop > 0 ? "s" : ""} from the top edge and one from the left edge into a cell to
+              pair them.
               {actionsConfig && (
                 <>
                   {" "}
@@ -721,7 +851,8 @@ export function TowsMatrix({
               <AxisHeaderCell
                 key={`col-${c.id}`}
                 category={c}
-                themes={themesByCategory.get(c.id) ?? []}
+                items={itemsByCategory.get(c.id) ?? []}
+                topN={axisTop}
                 dragHandlers={pairDrag.dragHandlers}
                 didMove={pairDrag.didMove}
                 dragging={pairDrag.drag?.id}
@@ -732,7 +863,8 @@ export function TowsMatrix({
               <Fragment key={`row-${rowCat.id}`}>
                 <AxisHeaderCell
                   category={rowCat}
-                  themes={themesByCategory.get(rowCat.id) ?? []}
+                  items={itemsByCategory.get(rowCat.id) ?? []}
+                  topN={axisTop}
                   dragHandlers={pairDrag.dragHandlers}
                   didMove={pairDrag.didMove}
                   dragging={pairDrag.drag?.id}
@@ -895,11 +1027,18 @@ export function TowsMatrix({
   );
 }
 
-interface ThemeOnAxis {
+interface AxisItem {
   id: string;
+  /** Registry key — the endpoint's own kind, which the pair now records. */
+  kind: "factor" | "synthesis";
   title: string;
+  /** The notes a theme groups. Empty for a note, which groups nothing. */
   notes: string[];
   categoryId: string;
+  /** The group's vote total: its own, or the sum of its notes' for a theme. */
+  score: number;
+  /** People behind that total. 0 means "not knowable here" — see the sum. */
+  voters: number;
   /** Set by usePointerDrag's payload spread; used by the ghost. */
   label?: string;
 }
@@ -920,14 +1059,18 @@ const SUMMARY_NOTES = 4;
 
 function AxisHeaderCell({
   category,
-  themes,
+  items,
+  topN,
   dragHandlers,
   didMove,
   dragging,
 }: {
   category: FactorCategory;
-  themes: ThemeOnAxis[];
-  dragHandlers: (payload: ThemeOnAxis) => { onPointerDown: (e: React.PointerEvent<HTMLElement>) => void };
+  /** Already ranked: highest vote total first. */
+  items: AxisItem[];
+  /** How many to lead with. 0 means no cap — the methodology declares none. */
+  topN: number;
+  dragHandlers: (payload: AxisItem) => { onPointerDown: (e: React.PointerEvent<HTMLElement>) => void };
   /** True once the press travelled far enough to be a drag — see the toggle. */
   didMove: () => boolean;
   dragging: string | undefined;
@@ -943,6 +1086,20 @@ function AxisHeaderCell({
       return next;
     });
 
+  /**
+   * THE TOP THREE LEAD; THE REST ARE REACHABLE (UAT a.ix).
+   *
+   * The cap is what the requirement asks for — the axis should carry what the
+   * room rated highest, not everything it ever wrote. But the matrix is the
+   * ONLY screen that can pair anything, so a hard cap would make a theme the
+   * room decides matters late in the session impossible to pair at all, with
+   * no other route to it. Showing the rest behind a disclosure answers both:
+   * the default is the top three, and nothing is unreachable.
+   */
+  const [showAll, setShowAll] = useState(false);
+  const capped = topN > 0 && items.length > topN;
+  const shown = capped && !showAll ? items.slice(0, topN) : items;
+
   return (
     <div className="flex max-h-[26rem] flex-col bg-card">
       <div
@@ -951,17 +1108,19 @@ function AxisHeaderCell({
       >
         <p className="label-caps text-[10px]">{category.name}</p>
         <p className="mt-0.5 font-mono text-[10px] text-muted-foreground">
-          {themes.length} {themes.length === 1 ? "theme" : "themes"}
+          {capped && !showAll
+            ? `top ${shown.length} of ${items.length} by vote`
+            : `${items.length} ${items.length === 1 ? "item" : "items"}`}
         </p>
       </div>
       <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto overscroll-contain p-2">
-        {themes.length === 0 && (
+        {items.length === 0 && (
           <p className="px-1 py-2 text-[11px] text-muted-foreground">
-            No themes yet. Group notes into themes on the {category.name.toLowerCase()} stage
-            first.
+            Nothing to pair yet. Capture {category.name.toLowerCase()} and group them into themes
+            on that stage first.
           </p>
         )}
-        {themes.map((t) => (
+        {shown.map((t) => (
           <div
             key={t.id}
             {...dragHandlers({ ...t, label: t.title })}
@@ -973,7 +1132,43 @@ function AxisHeaderCell({
               borderLeftColor: `var(${category.color_token})`,
             }}
           >
-            <p className="text-xs font-medium leading-snug">{t.title}</p>
+            <div className="flex items-start justify-between gap-1.5">
+              <p className="text-xs font-medium leading-snug">{t.title}</p>
+              {/* WHAT IT IS, AND WHAT THE ROOM GAVE IT. The list is mixed
+                  now, so the kind has to be on the card — otherwise a note
+                  and a theme of one note are indistinguishable, and which
+                  you paired is a fact the trail records.
+
+                  TWO NUMBERS, and they differ by kind BECAUSE what is known
+                  differs. A note has a contributor count. A theme's total is
+                  a sum across its notes, and per-object voters cannot be
+                  added without counting one person several times — so its
+                  second number is what the total is made of. */}
+              <span className="shrink-0 text-right font-mono text-[9px] uppercase tracking-wider text-muted-foreground">
+                <span className="rounded border border-border px-1 py-px">
+                  {t.kind === "synthesis" ? "theme" : "note"}
+                </span>
+                <span
+                  className="ml-1 tabular-nums"
+                  title={
+                    t.kind === "synthesis"
+                      ? `${t.score} votes in total across ${t.notes.length} ${
+                          t.notes.length === 1 ? "note" : "notes"
+                        }`
+                      : `${t.score} votes from ${t.voters} ${
+                          t.voters === 1 ? "person" : "people"
+                        }`
+                  }
+                >
+                  {t.score}
+                  {t.kind === "synthesis"
+                    ? `/${t.notes.length}n`
+                    : t.voters > 0
+                      ? `/${t.voters}p`
+                      : ""}
+                </span>
+              </span>
+            </div>
             {t.notes.length > 0 && (
               <ul className="mt-1 space-y-0.5">
                 {/* OPEN, EVERY NOTE IS READABLE IN FULL. `truncate` is right
@@ -1022,6 +1217,18 @@ function AxisHeaderCell({
             )}
           </div>
         ))}
+        {capped && (
+          <button
+            type="button"
+            onClick={() => setShowAll((v) => !v)}
+            aria-expanded={showAll}
+            className="w-full rounded border border-dashed border-border px-1 py-1 font-mono text-[10px] text-muted-foreground hover:text-foreground"
+          >
+            {showAll
+              ? `top ${topN} only`
+              : `show the other ${items.length - topN} lower-rated`}
+          </button>
+        )}
       </div>
     </div>
   );

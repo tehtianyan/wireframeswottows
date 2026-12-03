@@ -444,6 +444,15 @@ export interface ObjectKind {
    * many-to-many and is what traceability walks.
    */
   parent?: { column: string; kind: ObjectKindKey };
+  /**
+   * Which workshop roles may create and edit this kind, RESOLVED by the server.
+   *
+   * Always present, never a default to work out here. The server fills it from
+   * `Kind.Contributors()`, so a screen asks the catalogue instead of re-stating
+   * the rule — two places answering one question is how the capture board came
+   * to offer a stacking gesture Go refused with a 403.
+   */
+  contributor_roles: string[];
   title_required: boolean;
   /** Mirrors the column's NOT NULL — true for insights and recommendations,
    *  false for a theme, whose name carries the claim on its own. */
@@ -480,14 +489,19 @@ export interface WorkObject {
   target_id?: string;
   relationship_type_id?: string;
   /**
-   * Which kind this row's endpoints are — "factor" or "synthesis".
+   * Which kind each endpoint is — "factor" or "synthesis".
    *
    * PER ROW, not per stage. SWOT-TOWS pairs themes now, but relationships
    * created before that pair factors, and are analysis somebody did;
    * reading the pair kind from the stage's current config would render every
    * one of them with two empty endpoints.
+   *
+   * PER ENDPOINT, not per row, since a.ix: the axes rank notes and themes
+   * together, so a pair can be one of each and no single field could describe
+   * it.
    */
-  pairs_kind?: CitableKind;
+  source_kind?: CitableKind;
+  target_kind?: CitableKind;
   /** The containing object's id, for a kind with a parent. */
   parent_id?: string;
   /** The facilitator's hand-set rank; null until somebody drags. */

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
-  Check, ChevronDown, ChevronUp, GripVertical, Loader2, ThumbsDown, ThumbsUp, Trash2,
+  Check, ChevronDown, ChevronUp, GripVertical, Loader2, Lock, ThumbsDown, ThumbsUp, Trash2,
 } from "lucide-react";
+import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { MAX_FACTOR_TITLE, MIN_NOTE_LINES } from "@/lib/limits";
 import { FactorStatePill } from "./FactorCard";
@@ -141,6 +142,7 @@ function initials(name: string | null | undefined): string {
 export function StickyNote({
   factor,
   category,
+  authorTint,
   canEdit,
   canMove,
   score,
@@ -156,11 +158,18 @@ export function StickyNote({
   onSave,
   onDelete,
   onDragHandle,
+  heldBy,
+  onHoldChange,
   isSaving,
   isDeleting,
 }: {
   factor: Factor;
   category: FactorCategory | undefined;
+  /**
+   * The note's colour, when the surface colours by AUTHOR (UAT b.iii).
+   * Absent means colour by category, which is what every other surface does.
+   */
+  authorTint?: string;
   canEdit: boolean;
   canMove: boolean;
   /** The group's prioritization figure, when there is one to show. */
@@ -198,6 +207,15 @@ export function StickyNote({
   onDelete?: (() => void) | undefined;
   /** Starts a drag. Absent when this note cannot be moved. */
   onDragHandle?: ((e: React.PointerEvent, element: HTMLElement) => void) | undefined;
+  /**
+   * Who has this note in hand right now, if it is not the caller (UAT b.vi).
+   * Absent means nobody known to be holding it — which is also what a board
+   * with no live connection reports, deliberately: see the presence context's
+   * fallback on why unknown must not mean locked.
+   */
+  heldBy?: { name: string } | undefined;
+  /** Announce, or release, this note as held while it is open for editing. */
+  onHoldChange?: ((factorId: string, held: boolean) => void) | undefined;
   isSaving?: boolean;
   isDeleting?: boolean;
 }) {
@@ -225,12 +243,31 @@ export function StickyNote({
   // editing it afterwards would make that undo restore text nobody wrote. The
   // API refuses the same thing, so the two surfaces state one rule.
   const withdrawn = factor.state === "archived";
-  const editable = canEdit && !withdrawn;
-  const draggable = canMove && !withdrawn && !editing && Boolean(onDragHandle);
+  // SOMEBODY ELSE HAS IT IN HAND (UAT b.vi). Not frozen like `archived` — the
+  // note is fine, it is just busy — so the refusal says who has it rather than
+  // why it cannot change.
+  const locked = Boolean(heldBy);
+  const editable = canEdit && !withdrawn && !locked;
+  const draggable = canMove && !withdrawn && !locked && !editing && Boolean(onDragHandle);
 
   useEffect(() => {
     if (editing) inputRef.current?.focus();
   }, [editing]);
+
+  /**
+   * TELLS THE ROOM THIS NOTE IS IN HAND, while it is open for editing.
+   *
+   * The cleanup is the load-bearing half: it fires on unmount as well as on
+   * close, so navigating away, switching panels or a re-render that drops this
+   * note releases the lock. A lock released only by the person who took it
+   * strands the note the moment they shut the laptop, which is the failure
+   * this whole mechanism is shaped to avoid.
+   */
+  useEffect(() => {
+    if (!onHoldChange) return;
+    onHoldChange(factor.id, editing);
+    return () => onHoldChange(factor.id, false);
+  }, [editing, factor.id, onHoldChange]);
 
   useEffect(() => {
     if (!editing) setTitle(factor.title);
@@ -270,7 +307,12 @@ export function StickyNote({
     setEditing(false);
   }
 
-  const tint = category ? `var(--${category.color_token})` : "var(--border)";
+  // THE AUTHOR'S HUE WHEN THE CALLER SUPPLIES ONE (UAT b.iii), the category's
+  // otherwise. Passed in rather than derived here: who is which colour is a
+  // property of the ROSTER, which this component has never seen and should not
+  // start fetching — and the other surfaces that render a note (the review
+  // board's successor, the report) have no roster at all and keep the category.
+  const tint = authorTint ?? (category ? `var(--${category.color_token})` : "var(--border)");
 
   return (
     <div className="relative flex flex-col">
@@ -326,6 +368,10 @@ export function StickyNote({
           // the note had changed category. A ring sits outside the tile and
           // leaves the square alone.
           selected && "ring-2 ring-offset-1 ring-offset-background",
+          // SOMEBODY ELSE HAS IT (UAT b.vi). Dimmed and not grabbable, with a
+          // dashed border — the same vocabulary the greyed-out closed panels
+          // use, so "not yours to touch right now" reads the same way twice.
+          locked && "cursor-not-allowed border-dashed opacity-60",
         )}
         style={{
           ...(selected ? { ["--tw-ring-color" as string]: "var(--primary)" } : {}),
@@ -421,7 +467,10 @@ export function StickyNote({
               // recategorised, and it CAN be grouped into a theme, which
               // changes the theme's evidence rather than the note. `moveTo`
               // already skips the frozen ones and says how many it left.
-              disabled={!editable && !onToggleSelect}
+              // A locked note stays CLICKABLE, or the message above could
+              // never be shown. `disabled` fires no click — the exact trap the
+              // frozen-note selection bug fell into.
+              disabled={!editable && !onToggleSelect && !locked}
               onClick={(e) => {
                 // A press that travelled was a drag, and a drag must not also
                 // open the editor on the way past. Measured against where the
@@ -441,6 +490,15 @@ export function StickyNote({
                 // Both simply add, which is what people try first.
                 if (onToggleSelect && (selectable || e.metaKey || e.ctrlKey || e.shiftKey)) {
                   onToggleSelect();
+                  return;
+                }
+                // A MESSAGE, NOT A SILENT REFUSAL (UAT b.vi). "A lock on a
+                // note while somebody is dragging it, AND a message to anyone
+                // else who reaches for it" — the second half is the point. A
+                // note that simply would not open would look broken, which is
+                // the shape of defect c.ii was.
+                if (locked) {
+                  toast.info(`${heldBy?.name ?? "Someone else"} is working on this note`);
                   return;
                 }
                 if (editable) setEditing(true);
@@ -509,6 +567,20 @@ export function StickyNote({
                 no state test of its own any more — the one statement of
                 "which states are worth a badge" lives in FactorCard. */}
             <FactorStatePill state={factor.state} compact />
+            {/* WHO HAS IT, ON THE NOTE (UAT b.vi). A dimmed note on its own
+                says "something is wrong with this"; a padlock and a name say
+                "it is in use, by that person" — which is the difference
+                between a broken board and a busy one. An icon, because the
+                name would not fit on a 120px tile; the name is in the title
+                and in the message if somebody presses it. */}
+            {locked && (
+              <span
+                className="flex shrink-0 items-center gap-0.5 font-mono text-[9px] text-muted-foreground"
+                title={`${heldBy?.name ?? "Someone else"} is working on this note`}
+              >
+                <Lock className="size-2.5" />
+              </span>
+            )}
             {score && <ScorePill score={score} tint={tint} />}
             {vote && <VoteControl vote={vote} />}
             {isSaving && <Loader2 className="size-3 animate-spin text-muted-foreground" />}

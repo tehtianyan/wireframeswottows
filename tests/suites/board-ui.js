@@ -331,9 +331,21 @@ runSuite("board-ui", async ({ results: r }) => {
   // ABOVE the width it was trying to fill: the panels stayed 304px and
   // overflowed into the strip's own scroll instead of growing. Nothing changed
   // on screen while every source check passed. visual verification caught it.
+  // ASKED OF THE PANEL'S OWN FLOOR, not of every `min-w-` in the file. The
+  // first version searched the whole of CaptureBoard.tsx, so it went red the
+  // day the TOOLBAR got a floor of its own — a correct change failing a check
+  // that was really scanning for a number. What holds is the relationship:
+  // four of these panels plus their gaps must fit the content column they are
+  // growing into, so the floor is read and the arithmetic is done.
+  const panelFloor = /view === "columns" \? "min-w-\[(\d+)rem\] flex-1"/.exec(board)?.[1];
+  r.ok(Boolean(panelFloor), "the panel's floor can be read from its class", panelFloor);
+  // 1192px is the content column at a 1440 viewport, which is what the first
+  // version overflowed. 4 panels + 3 gaps of 0.5rem.
+  const fourPanels = Number(panelFloor) * 4 * 16 + 3 * 8;
   r.ok(
-    !/min-w-\[1[6-9]rem\]/.test(board) && !/min-w-\[2[0-9]rem\]/.test(board),
+    fourPanels <= 1192,
     "...and that floor is low enough for four panels to fit the column they are growing into",
+    `4 x ${panelFloor}rem + gaps = ${fourPanels}px against a 1192px column`,
   );
   r.ok(
     !/w-\[19rem\] shrink-0/.test(board),
@@ -826,5 +838,207 @@ runSuite("board-ui", async ({ results: r }) => {
   r.ok(
     /!configured \?/.test(cleanup),
     "...but the reason a disabled button is disabled is NOT hidden, which is the one thing nobody could diagnose",
+  );
+
+  // ================================================================
+  r.section("Colour means the AUTHOR (UAT b.iii)");
+  // ================================================================
+  //
+  // Every endpoint was correct before and after this change — the notes and
+  // their authors came back identically — so these are source checks for the
+  // same reason the rest of this suite is: the whole of b.iii sits in the gap
+  // between "the data is right" and "the screen is right".
+  const authors = codeOnly(read("src", "lib", "authors.ts"));
+  const styles = read("src", "styles.css");
+
+  r.ok(
+    /authorTint \?\?/.test(note),
+    "a note takes the author's hue when the surface supplies one, the category's otherwise",
+  );
+  r.ok(
+    /authorTint=\{tintFor\(/.test(board),
+    "...and the capture board supplies one, so the wall reads by contributor",
+  );
+  // THE PALETTE IS ITS OWN, not the category one. Both appear on this screen,
+  // so sharing twelve hues between them would put a note the exact colour of
+  // a different panel's heading and mean nothing by it.
+  r.ok(
+    /--author-1:/.test(styles) && /--author-12:/.test(styles),
+    "there is a dedicated author palette, not the category hues reused",
+  );
+  r.ok(
+    (styles.match(/--author-1:/g) ?? []).length === 2,
+    "...declared in BOTH modes, so a day board does not inherit the night hues",
+    (styles.match(/--author-1:/g) ?? []).length,
+  );
+  // DEFINED PER MODE, NOT PER SKIN — the same decision as --success and the
+  // SWOT hues. Which person is which colour must not change because somebody
+  // picked a warmer palette. `skins.js` asserts no skin overrides a semantic
+  // colour; this is the matching claim from the other side.
+  // NOT VACUOUS: the presence of skin blocks is asserted first, or "no skin
+  // overrides them" would read the same on a stylesheet with no skins in it.
+  const flatStyles = styles.replace(/\s+/g, " ");
+  r.ok(
+    /html\[data-skin="/.test(flatStyles),
+    "the stylesheet really does carry per-skin blocks, so the next check is about something",
+  );
+  r.ok(
+    !/html\[data-skin[^{]*\{[^}]*--author-/.test(flatStyles),
+    "...and no skin overrides them: a person's colour is not part of the theme",
+  );
+  r.ok(
+    /new Set\(userIds[\s\S]{0,40}\.sort\(\)/.test(authors) && /% AUTHOR_COLOURS/.test(authors),
+    "the mapping is by POSITION in a sorted id list, which guarantees distinct colours where a hash would collide",
+  );
+  r.ok(
+    /border-strong/.test(authors),
+    "an unknown author gets the neutral, never the first colour — that would attribute the note to whoever holds that slot",
+  );
+  // THE COLOUR IS NEVER THE ONLY SIGNAL. Past twelve people, under a
+  // colour-vision difference, or at the moment a new author shifts the
+  // assignment, the initials are what a reader falls back on.
+  r.ok(
+    /initials\(factor\.created_by_name\)/.test(note),
+    "...and every note still carries its author's initials, so colour never has to carry identity alone",
+  );
+  r.ok(
+    /function AuthorKey\(/.test(board) && /authors\.length < 2/.test(board),
+    "a key maps colour to person, and is absent for a single author — a key with one entry explains nothing",
+  );
+
+  // CLUSTERING IS A TOGGLE, OFF BY DEFAULT, and writes nothing.
+  r.ok(
+    /const \[clustered, setClustered\] = useState\(false\)/.test(board),
+    "clustering by contributor starts OFF — the facilitator's hand-set arrangement is the resting state",
+  );
+  r.ok(
+    /clusteredForBoard/.test(board) && /compareForBoard/.test(board),
+    "...and it is a SORT at render time, beside the board's own order",
+  );
+  r.ok(
+    !/board_position/.test(
+      /export function clusteredForBoard[\s\S]*?\n}/.exec(board)?.[0] ?? "board_position",
+    ),
+    "...which writes no position: turning it off puts every note back where the facilitator left it",
+  );
+
+  // ================================================================
+  r.section("A note somebody else has in hand (UAT b.vi)");
+  // ================================================================
+  const presence = codeOnly(read("src", "lib", "useWorkshopPresence.ts"));
+
+  // PRESENCE, NOT A TABLE, and the reason is the hardest half of the
+  // requirement: released when the holder navigates away or drops off the
+  // network. Realtime clears a client's presence when its socket goes.
+  r.ok(
+    /holding/.test(presence) && /heldByOthers/.test(presence),
+    "a lock is carried on the presence channel, which releases it when the socket goes",
+  );
+  r.ok(
+    /p\.user_id === meRef\.current\?\.user_id/.test(presence),
+    "...and your OWN holds are excluded, or the note you are dragging would dim under your hand",
+  );
+  // IT STILL CARRIES NO WORKSHOP DATA, which is what keeps the authorization
+  // model intact: an id is a claim about intent, and every client dims notes
+  // it already has from Go.
+  // THE PAYLOAD IS ids AND NOTHING ELSE, which is what keeps the
+  // authorization model intact: an id is a claim about intent, and every
+  // client dims notes it already has from Go.
+  //
+  // ASSERTED ON THE ONE PLACE THAT SENDS IT, not on a text window near the
+  // type — the first version of this check searched 200 characters after the
+  // declaration and would have passed just as happily if it had found nothing
+  // at all, which is the empty-result trap this project keeps relearning.
+  const trackCall = /void channel\.track\(\{[\s\S]*?\n    \}\);/.exec(presence)?.[0] ?? "";
+  r.ok(trackCall.length > 0, "the presence payload can be located in one place", trackCall.length);
+  r.ok(
+    !/title|description|category_key|evidence/.test(trackCall),
+    "...and it carries ids only — no row ever reaches a screen without passing through Go",
+    trackCall.replace(/\s+/g, " "),
+  );
+  r.ok(
+    (presence.match(/channel\.track\(/g) ?? []).length === 1,
+    "...sent from exactly ONE place: track REPLACES the payload, so a second call site would withdraw a field it forgot",
+    (presence.match(/channel\.track\(/g) ?? []).length,
+  );
+  r.ok(
+    /const locked = Boolean\(heldBy\)/.test(note) && /opacity-60/.test(note),
+    "a held note is visibly dimmed rather than silently inert",
+  );
+  r.ok(
+    /<Lock /.test(note),
+    "...with a padlock, so a dimmed note reads as busy and not as broken",
+  );
+  // A MESSAGE, NOT A SILENT REFUSAL — the second half of the requirement.
+  r.ok(
+    /if \(locked\) \{\s*toast/.test(note),
+    "...and reaching for it says who has it, which is the half a refusal alone would miss",
+  );
+  r.ok(
+    /!editable && !onToggleSelect && !locked/.test(note),
+    "...and it stays clickable, or `disabled` would swallow the click and that message could never appear",
+  );
+  r.ok(
+    /heldByOthers\.has\(id\)/.test(board),
+    "a held note in a selection is SKIPPED rather than refusing the whole drag — one busy note must not strand seven",
+  );
+
+  // ================================================================
+  r.section("Auto-scroll while dragging (UAT b.iv)");
+  // ================================================================
+  const scroll = codeOnly(read("src", "lib", "dragScroll.ts"));
+
+  r.ok(
+    /edgeScroll/.test(drag) && /edgeScroll/.test(codeOnly(read("src", "lib", "usePointerDrag.ts"))),
+    "both drags auto-scroll from ONE helper — the board's notes and the matrix's cards",
+  );
+  // FROM THE FRAME LOOP, NOT FROM pointermove. The two hooks paint the ghost
+  // on an animation frame precisely so pointer movement does not drive React.
+  r.ok(
+    /requestAnimationFrame\(paint\)/.test(
+      /const paint = useCallback\([\s\S]*?\n  \}, \[\]\);/.exec(drag)?.[0] ?? "",
+    ),
+    "...driven from the rAF loop, so a pointer HELD at an edge keeps scrolling",
+  );
+  r.ok(
+    /scrollableAncestor/.test(scroll),
+    "it scrolls whatever box is under the pointer, so a panel, a cell and the page all work from one rule",
+  );
+  r.ok(
+    /box\.scrollTop > 0/.test(scroll) &&
+      /box\.scrollTop < box\.scrollHeight - box\.clientHeight - 1/.test(scroll),
+    "...and only where there is somewhere to go, so pulling at the top does nothing rather than appearing ignored",
+  );
+  r.ok(
+    /Math\.max\(1,/.test(scroll),
+    "...never zero inside the band, which would read as the feature not working at all",
+  );
+
+  // ================================================================
+  r.section("Themes: who may make them, and renaming one (UAT a.vii / b.v)");
+  // ================================================================
+  r.ok(
+    /contributor_roles\?\.includes\(myRole\)/.test(board),
+    "whether this person may make a theme is asked of the CATALOGUE, not re-derived here",
+  );
+  r.ok(
+    /stack: canMakeThemes/.test(board) && /canStack=\{canMakeThemes/.test(board),
+    "...and both routes to a theme — the drag and the selection bar — read that one answer",
+  );
+  r.ok(
+    /canMakeThemes && Boolean\(themeRoute\) && selectionCategories\.size === 1/.test(board),
+    "...including the single-note theme, so the two cannot disagree about who has the gesture",
+  );
+  r.ok(
+    /aria-label="Rename this theme"/.test(board),
+    "a theme can be renamed where the theme IS — it used to need the Synthesis stage",
+  );
+  r.ok(
+    /if \(!next \|\| next === \(theme\.title \?\? ""\)\)/.test(board),
+    "...and an empty name is a cancel: the column is NOT NULL, so the board declines to send a request it knows the answer to",
+  );
+  r.ok(
+    /canMove={canRestructure}/.test(board),
+    "taking a note OUT of a theme follows the theme rule, not the note rule — they are different questions",
   );
 });

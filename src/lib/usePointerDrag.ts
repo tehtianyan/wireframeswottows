@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { edgeScroll } from "@/lib/dragScroll";
 
 /**
  * The pointer mechanics of a drag, with the payload left to the caller.
@@ -93,6 +94,16 @@ export function usePointerDrag<S, T>({ hitTest, sameTarget, onDrop }: Options<S,
     node.style.transform = `translate3d(${p.x - live.current.offsetX}px, ${
       p.y - live.current.offsetY
     }px, 0) rotate(-1.4deg) scale(1.03)`;
+
+    // AUTO-SCROLL (UAT b.iv). The same helper the capture board uses, and the
+    // same reason it belongs in this loop rather than in pointermove. It
+    // matters as much here: the matrix is a grid that scrolls sideways inside
+    // a page that scrolls down, and a quadrant's action list scrolls on its
+    // own, so dragging an action to the top of a full cell was unreachable.
+    // Frames keep coming while it scrolls, so a held pointer keeps moving.
+    if (live.current.started && edgeScroll(p.x, p.y)) {
+      if (live.current.frame === null) live.current.frame = requestAnimationFrame(paint);
+    }
   }, []);
 
   const finish = useCallback(

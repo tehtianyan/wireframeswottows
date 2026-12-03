@@ -118,14 +118,19 @@ runSuite("defects", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
     // workshop can hold relationships from before the switch, which pair
     // FACTORS and are perfectly valid; a check that demanded themes for all of
     // them would fail on real historical data and look like a bug in the API.
+    // PER ENDPOINT, NOT PER ROW, since UAT a.ix. The axes rank notes and
+    // themes together, so a pair can legitimately be one of each — a single
+    // `pairs_kind` could not have described such a row, and this check read
+    // it. Asserting each END against its OWN declared kind is the claim that
+    // survives, and it still catches the original defect (an endpoint
+    // resolving to nothing at all).
     const factorIds = new Set(factors.map((f) => f.id));
     const themeIds = new Set(((await F("GET", `/workshops/${WS}/syntheses`)).data ?? []).map((s) => s.id));
-    r.ok(rels.every((x) =>
-      x.pairs_kind === "factor"
-        ? factorIds.has(x.source_id) && factorIds.has(x.target_id)
-        : themeIds.has(x.source_id) && themeIds.has(x.target_id)),
-      "and both endpoints resolve to objects of the kind the row reports",
-      rels.map((x) => x.pairs_kind).join(","));
+    const resolves = (id, kind) =>
+      kind === "factor" ? factorIds.has(id) : kind === "synthesis" ? themeIds.has(id) : false;
+    r.ok(rels.every((x) => resolves(x.source_id, x.source_kind) && resolves(x.target_id, x.target_kind)),
+      "and EACH endpoint resolves to an object of the kind that endpoint reports",
+      rels.map((x) => `${x.source_kind}->${x.target_kind}`).join(","));
 
     // ---- 8: search looked like it returned unrelated results ---------
     r.section("8 — search shows why a result matched, and ranks by relevance");

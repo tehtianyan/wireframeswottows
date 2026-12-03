@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { Link } from "@tanstack/react-router";
 import { Loader2 } from "lucide-react";
@@ -10,6 +10,12 @@ import { SetPasswordScreen, useRecoveryLanding } from "@/components/SetPasswordG
 import { BrandMark } from "@/components/BrandMark";
 import { BUILD_BRAND } from "@/lib/brand";
 import { explainLinkFailure, linkFailureFromURL } from "@/lib/recovery-landing";
+import {
+  forgetSessionEnd,
+  noteSessionEnded,
+  returnTo,
+  sessionExpired,
+} from "@/lib/session-end";
 
 export function AuthGate({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null | undefined>(undefined);
@@ -28,9 +34,40 @@ export function AuthGate({ children }: { children: ReactNode }) {
   // that clear the token. See src/lib/recovery-landing.ts.
   const linkFailure = linkFailureFromURL();
 
+  /**
+   * DID THE SESSION END, OR WAS THERE NEVER ONE? (UAT c.iii.)
+   *
+   * Supabase reports both as a null session, and the sign-in form it produces
+   * is identical — which is the whole of the reported defect: somebody whose
+   * session timed out mid-workshop was shown the first-visit screen and left
+   * to work out what had happened.
+   *
+   * `had` is the distinction, and it has to be a ref: the listener is attached
+   * once and would otherwise close over the first render's value for ever.
+   */
+  const had = useRef(false);
+  const [expired, setExpired] = useState(sessionExpired());
+
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => setSession(data.session));
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, s) => setSession(s));
+    supabase.auth.getSession().then(({ data }) => {
+      if (data.session) had.current = true;
+      setSession(data.session);
+    });
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, s) => {
+      if (s) {
+        had.current = true;
+        // SIGNED IN AGAIN, SO THE NOTICE GOES. Leaving it set would show "your
+        // session expired" over the app the person is now using.
+        forgetSessionEnd();
+        setExpired(false);
+      } else if (had.current) {
+        had.current = false;
+        if (noteSessionEnded(window.location.pathname + window.location.search)) {
+          setExpired(true);
+        }
+      }
+      setSession(s);
+    });
     return () => sub.subscription.unsubscribe();
   }, []);
 
@@ -82,6 +119,22 @@ export function AuthGate({ children }: { children: ReactNode }) {
               asked for it in silence. That silence IS the reported defect:
               "the link directed the participant to the login page without
               keying in their password". */}
+          {/* YOUR SESSION EXPIRED, AND YOU WILL COME BACK HERE (UAT c.iii).
+              Shown ONLY when a session really ended — never on a first visit,
+              where it would be a lie, and never after pressing Log out, where
+              it would contradict something the person just did. The screen is
+              named rather than merely preserved: the URL does not change while
+              this form is up, so signing in puts them straight back, and
+              saying so is what turns a silent interruption into a wait. */}
+          {expired && !linkFailure && !needsPassword && (
+            <div className="space-y-1 rounded-sm border border-warning/50 bg-warning/10 p-2">
+              <p className="text-[11px] font-medium leading-snug">Your session expired.</p>
+              <p className="text-[11px] leading-snug text-muted-foreground">
+                Nothing you saved has been lost. Sign in again and you will come back to{" "}
+                <span className="font-mono">{returnTo() ?? "where you were"}</span>.
+              </p>
+            </div>
+          )}
           {(linkFailure || needsPassword) && (
             <div className="space-y-1.5 rounded-sm border border-warning/50 bg-warning/10 p-2">
               <p className="text-[11px] leading-snug">

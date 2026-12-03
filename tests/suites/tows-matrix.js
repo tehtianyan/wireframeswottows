@@ -496,6 +496,90 @@ runSuite("tows-matrix", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) =>
     // types' own names, from config.
     r.ok(/cells\[index\]\?\.type/.test(body) && /current\?\.name/.test(body),
       "the step is labelled from config, not from a list of quadrant names");
+
+    // ================================================================
+    r.section("the axes carry the top-rated items, notes and themes (UAT a.ix)");
+    // ================================================================
+    //
+    // SOURCE, because the API was correct throughout: the factors, themes and
+    // weights all came back the same before and after. What changed is which
+    // of them the axis DRAWS, and in what order — the same gap every reported
+    // defect in the last six rounds has sat in.
+
+    // THE CAP IS CONFIG, WITH A STATED DEFAULT. Three is the number this room
+    // asked for and it is a number about four categories; a literal 3 in the
+    // component would be the bug `pkg/weights` forbids, one screen along.
+    r.ok(/stage\.config\["axis_top"\]/.test(body),
+      "how many items an axis leads with comes from stage config");
+    r.ok(!/\btopN\s*=\s*3\b/.test(body) && !/axisTop\s*=\s*3\b/.test(body),
+      "...and not from a literal 3 in the component");
+    const relStageCfg = (await F("GET", `/workshops/${WS}`)).data?.methodology?.stages
+      ?.find((s) => s.stage_type === "relate")?.config;
+    r.ok(Number(relStageCfg?.axis_top) === 3,
+      "...which for this methodology is three, as asked", relStageCfg?.axis_top);
+
+    // RANKED BY VOTES, AND THE WEIGHT IS FOUND BY SHAPE. `vote` is SWOT-TOWS'
+    // vocabulary; what the screen needs is "the factor weight that spreads a
+    // budget".
+    r.ok(/applies_to === "factor" && d\.constraint_type === "budget"/.test(body),
+      "the ranking weight is found by its SHAPE, never by the key 'vote'");
+    r.ok(!/"vote"|'vote'/.test(body),
+      "...so the word 'vote' appears nowhere in the component's code");
+
+    // A THEME'S TOTAL IS THE SUM OF ITS NOTES'. It is the only figure a note
+    // and a theme have in common — a theme also carries a 1-5 mean, and
+    // ranking a mean against a total would compare two different things and
+    // call the bigger number the winner.
+    r.ok(/score: noteIds\.reduce\([\s\S]{0,80}factorScore\.get\(id\)/.test(body),
+      "a theme's score is the SUM of its notes' votes");
+    r.ok(/list\.sort\(\(a, b\) => b\.score - a\.score/.test(body),
+      "...and the axis is ranked by that score, highest first");
+
+    // BOTH KINDS, which is the half that needed the platform change.
+    r.ok(/kind: "factor"/.test(body) && /kind: "synthesis"/.test(body),
+      "the axis holds notes AND themes, each carrying its own kind");
+    r.ok(/grouped\.has\(f\.id\)/.test(body),
+      "...but a note already in a theme is not offered twice — once loose and once inside its group");
+    // ONLY WHERE THE THEME IS ACTUALLY DRAWN. A theme spanning two categories
+    // has no axis to sit on, so excluding its notes as "grouped" as well made
+    // them appear NOWHERE — on the only screen that can pair anything. Found
+    // by LOOKING at the matrix with every check green, which is the fifth time
+    // in this project; nothing short of reading the axes could have caught it,
+    // because the API returned the note correctly throughout.
+    r.ok(/placeable\.has\(t\.id\)/.test(body),
+      "...and a note whose theme CANNOT be placed stays loose, rather than disappearing from both");
+    r.ok(/if \(keys\.size === 1\) placeable\.add\(t\.id\)/.test(body),
+      "...where placeable means the theme's notes share one category, the same rule the axis itself applies");
+
+    // NOTHING IS UNREACHABLE AT THREE. The matrix is the only screen that can
+    // pair anything, so a hard cap would make a theme the room decides
+    // matters late in the session impossible to pair at all.
+    r.ok(/show the other \$\{items\.length - topN\} lower-rated/.test(matrix),
+      "the rest are reachable behind a disclosure, because this is the only screen that can pair them");
+    r.ok(/top \$\{shown\.length\} of \$\{items\.length\} by vote/.test(matrix),
+      "...and the header says it is showing a top slice rather than everything");
+
+    // TWO NUMBERS, and they differ by kind BECAUSE what is known differs: a
+    // note has a contributor count, and per-object voters cannot be summed
+    // across a theme's notes without counting one person several times.
+    r.ok(/\$\{t\.notes\.length\}n/.test(matrix) && /\$\{t\.voters\}p/.test(matrix),
+      "a note shows people behind its total; a theme shows the notes its total is made of");
+
+    // ---- b.x: the focus default follows the role --------------------
+    r.section("participants start on one pairing, facilitators on the grid (UAT b.x)");
+    r.ok(/useState<number \| null>\(\s*workshop\.my_role === "facilitator" \? null : 0,?\s*\)/
+      .test(body),
+      "the default depends on the role — null is the full grid, 0 is the first pairing");
+    // IT IS A DEFAULT, NOT A RESTRICTION. Hiding the switch would make the two
+    // roles see different products rather than different first screens.
+    // NOT role-gated: the trigger's only condition is that there is more than
+    // one pairing to step between. A role comparison guarding this control
+    // would make the two roles see different products rather than different
+    // first screens — the same claim `participant-flow.js` makes about the
+    // stage shell, and phrased the same way so it cannot be satisfied by a
+    // capability prop.
+    const focusTrigger = /cells\.length > 1 \? \( <FocusControl/.test(body.replace(/\s+/g, " "));
+    r.ok(focusTrigger, "...and the control itself is on the header for everyone");
   } finally {
     // Restore what was found. This suite writes to the DEMO workshop, so
     // anything it leaves behind becomes part of what the next UAT session

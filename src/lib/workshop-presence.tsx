@@ -49,6 +49,19 @@ export function useWorkshopPresenceContext(): WorkshopPresence {
       status: "unavailable",
       present: [],
       onlineIds: new Set<string>(),
+      // NO LOCKS RATHER THAN UNKNOWN LOCKS. Outside a provider, or with the
+      // socket down, the honest answer is that nothing is known to be held —
+      // so nothing is dimmed and nothing is blocked. The alternative (treat
+      // unknown as locked) would make a board with no realtime read-only,
+      // which is a worse failure than two people occasionally reaching for
+      // the same note.
+      heldByOthers: new Map(),
+      setHolding: () => {},
+      // NO COUNTDOWN rather than a stopped one, for the same reason the dot is
+      // omitted rather than drawn grey: a clock that is not running looks like
+      // a clock that has run out.
+      timer: null,
+      setTimer: () => {},
     }
   );
 }

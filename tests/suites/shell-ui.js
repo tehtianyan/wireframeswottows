@@ -503,4 +503,110 @@ runSuite("shell-ui", async ({ results: r }) => {
     /toggleTheme/.test(uiPrefs) && /localStorage\.setItem\(THEME_KEY/.test(uiPrefs),
     "...and dark is still reachable and still remembered",
   );
+
+  // ================================================================
+  r.section("The session timer (UAT a.iii)");
+  // ================================================================
+  const timer = codeOnly(read("src", "components", "methodology", "SessionTimer.tsx"));
+  const stageShell = codeOnly(read("src", "components", "methodology", "StageShell.tsx"));
+  const presenceSrc = codeOnly(read("src", "lib", "useWorkshopPresence.ts"));
+
+  r.ok(
+    /<SessionTimer canControl=\{isFacilitator\}/.test(stageShell),
+    "the countdown is on the stage header, and only a facilitator gets the control",
+  );
+  // AN END TIME, NOT A REMAINING COUNT. Counting down on each client from a
+  // broadcast "5 minutes" would drift apart and disagree in the room; an
+  // absolute instant resolves to the same remainder on every screen.
+  r.ok(
+    /ends_at/.test(presenceSrc) && /Date\(endsAt\)\.getTime\(\) - Date\.now\(\)/.test(timer),
+    "it is carried as an END TIME, so every screen computes the same remainder",
+  );
+  // ON PRESENCE, WITH NOTHING STORED. It gives the hard case away for free:
+  // somebody who opens the board thirty seconds in reads the end time out of
+  // the first sync, which a broadcast-only timer could not do.
+  r.ok(
+    /useWorkshopPresenceContext/.test(timer) && !/workshopsApi|fetch\(/.test(timer),
+    "...on the presence channel, with no endpoint and no stored row",
+  );
+  // VISUAL ONLY. At zero it turns red and stops; it closes nothing. An
+  // exercise cut off mid-sentence loses what somebody was typing, and
+  // "that's time" is a facilitator's judgement.
+  r.ok(
+    /time up/.test(timer) && /border-destructive/.test(timer),
+    "at zero it says so in words as well as in red — colour alone on a projector is not much to go on",
+  );
+  r.ok(
+    !/complete|advance|submit|mutate/i.test(timer),
+    "...and it closes nothing: no stage is marked, nothing is submitted",
+  );
+  r.ok(
+    /window\.clearInterval/.test(timer) && /r === 0 &&/.test(timer),
+    "the tick stops at zero rather than firing for the rest of the session",
+  );
+  r.ok(
+    /if \(!canControl && !timer\) return null/.test(timer),
+    "somebody who cannot start one and has none to watch sees nothing, not an empty control",
+  );
+  r.ok(
+    /timer offline/.test(timer),
+    "...and a facilitator with no socket is told so, rather than given a button that announces into nothing",
+  );
+
+  // ================================================================
+  r.section("Your session expired (UAT c.iii)");
+  // ================================================================
+  const gate = codeOnly(read("src", "components", "AuthGate.tsx"));
+  const sessionEnd = codeOnly(read("src", "lib", "session-end.ts"));
+
+  // THE DISTINCTION IS THE WHOLE FEATURE. Supabase reports "never signed in"
+  // and "signed in and now not" as the same null session, and the form it
+  // produces is identical — which is why somebody whose session timed out
+  // mid-workshop was shown the first-visit screen with no explanation.
+  r.ok(
+    /const had = useRef\(false\)/.test(gate) && /else if \(had\.current\)/.test(gate),
+    "the gate distinguishes a session that ENDED from one that never existed",
+  );
+  r.ok(
+    /Your session expired\./.test(read("src", "components", "AuthGate.tsx")),
+    "...and says so, instead of presenting a bare sign-in form",
+  );
+  r.ok(
+    /expired && !linkFailure && !needsPassword/.test(gate),
+    "...and not over a link failure, which has its own sentence and its own fix",
+  );
+  // DELIBERATE SIGN-OUT IS NOT AN EXPIRY. Without this, pressing Log out
+  // would produce "your session expired" about something just done on purpose.
+  r.ok(
+    /signingOutDeliberately\(\);/.test(codeOnly(read("src", "components", "AppShell.tsx"))),
+    "logging out announces itself first, so it is not reported as an expiry",
+  );
+  r.ok(
+    /if \(deliberate\) \{/.test(sessionEnd),
+    "...and the recorder reads that flag rather than guessing from the event",
+  );
+  // RETURNED TO THE SCREEN THEY WERE ON. The URL does not change while the
+  // form is up, so signing in puts them straight back — saying so is what
+  // turns a silent interruption into a wait.
+  r.ok(
+    /returnTo\(\)/.test(gate) && /sessionStorage/.test(sessionEnd),
+    "the screen they were on is remembered, and named on the form",
+  );
+  r.ok(
+    /sessionStorage/.test(sessionEnd) && !/localStorage/.test(sessionEnd),
+    "...in sessionStorage, so the notice cannot greet a fresh visit next week",
+  );
+  r.ok(
+    /welcome\|forgot-password/.test(sessionEnd),
+    "...and a link landing is not a screen to return to, which would be a loop through the door they came through",
+  );
+  r.ok(
+    /forgetSessionEnd\(\)/.test(gate),
+    "signing in again clears the notice rather than leaving it over the app",
+  );
+  r.ok(
+    (sessionEnd.match(/catch/g) ?? []).length >= 4,
+    "every storage access is guarded — a session notice is not worth taking the sign-in page down for",
+    (sessionEnd.match(/catch/g) ?? []).length,
+  );
 });

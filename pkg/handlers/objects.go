@@ -69,16 +69,22 @@ type Object struct {
 	// Sent to every client rather than sorted server-side, so the report and
 	// the matrix order identically without a second ORDER BY to keep in step.
 	BoardPosition *int `json:"board_position,omitempty"`
-	// Which kind the endpoints are — "factor" or "synthesis".
+	// Which kind each endpoint is — "factor" or "synthesis".
 	//
 	// REPORTED PER ROW, NOT PER STAGE, and that is the point. SWOT-TOWS pairs
 	// themes from 2026-11-06 onwards, but relationships already created pair
-	// FACTORS, and they are approved analysis somebody did. Reading the pair
-	// kind from the stage's current config would have made every one of them
-	// render with two empty endpoints — work silently disappearing from the
-	// matrix, which is the shape of defect this codebase keeps finding.
-	// So the row says what it joins, and the matrix labels it accordingly.
-	PairsKind *string `json:"pairs_kind,omitempty"`
+	// FACTORS, and they are analysis somebody did. Reading the pair kind from
+	// the stage's current config would have made every one of them render with
+	// two empty endpoints — work silently disappearing from the matrix, which
+	// is the shape of defect this codebase keeps finding. So the row says what
+	// it joins, and the matrix labels it accordingly.
+	//
+	// PER ENDPOINT, NOT PER ROW, SINCE a.ix (2026-12-03). A single `pairs_kind`
+	// could describe a row only while both ends had to match; with the axes
+	// ranking notes and themes together a pair can be one of each, and a field
+	// that cannot describe half its rows is worse than two that always can.
+	SourceKind *string `json:"source_kind,omitempty"`
+	TargetKind *string `json:"target_kind,omitempty"`
 }
 
 // pairingColumns returns the extra columns a paired kind selects, in order.
@@ -226,8 +232,9 @@ func scanObject(rows pgx.Rows, kind *objects.Kind) (*Object, error) {
 		dest = append(dest, &fieldVals[i])
 	}
 	// One source/target pair per possible target kind, in TargetKeys() order,
-	// then the relationship type. Only one pair is populated on any row — the
-	// DB CHECK makes the alternative unrepresentable.
+	// then the relationship type. Exactly one SOURCE column and exactly one
+	// TARGET column are populated on any row — the DB CHECK makes anything
+	// else unrepresentable — but since a.ix they need not be the same kind's.
 	var pairKeys []string
 	var pairVals [][2]*string
 	if kind.Pairing != nil {
@@ -251,12 +258,19 @@ func scanObject(rows pgx.Rows, kind *objects.Kind) (*Object, error) {
 	if err := rows.Scan(dest...); err != nil {
 		return nil, err
 	}
+	// THE TWO HALVES ARE READ SEPARATELY. The first version broke out of the
+	// loop on the first populated COLUMN PAIR, which is correct only while both
+	// ends are the same kind: a note-to-theme row populates `source_factor_id`
+	// in one pair and `target_synthesis_id` in another, and stopping at the
+	// first would have reported the target as null — the endpoint silently
+	// missing from the matrix.
 	for i, key := range pairKeys {
-		if pairVals[i][0] != nil || pairVals[i][1] != nil {
-			o.SourceID, o.TargetID = pairVals[i][0], pairVals[i][1]
-			k := key
-			o.PairsKind = &k
-			break
+		k := key
+		if pairVals[i][0] != nil && o.SourceID == nil {
+			o.SourceID, o.SourceKind = pairVals[i][0], &k
+		}
+		if pairVals[i][1] != nil && o.TargetID == nil {
+			o.TargetID, o.TargetKind = pairVals[i][1], &k
 		}
 	}
 
@@ -588,17 +602,17 @@ func insertObject(ctx context.Context, pool *pgxpool.Pool, kind *objects.Kind,
 	}
 
 	if kind.Pairing != nil {
-		// The TARGET decides which columns the endpoints go in, and it comes
-		// from the relate stage's config. The other target's columns are left
-		// NULL, which the DB CHECK requires: exactly one pair is populated, so
-		// a row joining a factor to a theme is unrepresentable rather than
-		// merely refused here.
-		target, srcID, tgtID, typeID, msg := resolvePairing(ctx, pool, kind, workshopID, body)
+		// EACH ENDPOINT PICKS ITS OWN COLUMN. The other columns are left NULL,
+		// which the DB CHECK still requires — but per HALF now (UAT a.ix): one
+		// source column and one target column, independently, so a note paired
+		// against a theme is a legal row and a row with two sources or no
+		// target remains unrepresentable.
+		p, msg := resolvePairing(ctx, pool, kind, workshopID, body)
 		if msg != "" {
 			return "", msg, nil
 		}
-		cols = append(cols, target.SourceCol, target.TargetCol, kind.Pairing.TypeCol)
-		args = append(args, srcID, tgtID, typeID)
+		cols = append(cols, p.SourceCol, p.TargetCol, kind.Pairing.TypeCol)
+		args = append(args, p.SourceID, p.TargetID, p.TypeID)
 	}
 
 	// A kind scoped to a config row rather than to a pair — an initiative
@@ -1010,35 +1024,65 @@ func loadObjectForWrite(w http.ResponseWriter, r *http.Request) (
 	return ctx, pool, kind, user, row, true
 }
 
-// relatePairsKind returns the registry key a workshop's relate stage pairs.
+// relatePairsKinds returns the registry keys a workshop's relate stage pairs.
 //
-// From `methodology_stages.config->>'pairs'`, defaulting to the Pairing's own
+// From `methodology_stages.config->'pairs'`, defaulting to the Pairing's own
 // default. Methodology config, so SWOT-TOWS pairs themes while Business Model
 // Canvas and Transformation Planning go on pairing factors with no code aware
 // of either.
-func relatePairsKind(ctx context.Context, pool *pgxpool.Pool, kind *objects.Kind,
-	workshopID string) (string, error) {
+//
+// A LIST OR A STRING, AND BOTH HAVE TO KEEP WORKING (UAT a.ix, 2026-12-03).
+// `"pairs": "synthesis"` is what three deployed methodologies' config says, and
+// a migration that rewrote them all to arrays would have had to run before the
+// code that reads arrays — so every pairing in between would have been refused.
+// jsonb_typeof decides, and a scalar is read as a one-element list.
+func relatePairsKinds(ctx context.Context, pool *pgxpool.Pool, kind *objects.Kind,
+	workshopID string) ([]string, error) {
 
-	var pairs *string
+	var raw []byte
 	err := pool.QueryRow(ctx, `
-		select s.config->>'pairs'
+		select case jsonb_typeof(s.config->'pairs')
+		         when 'array'  then s.config->'pairs'
+		         when 'string' then jsonb_build_array(s.config->'pairs')
+		         else null
+		       end
 		from public.methodology_stages s
 		join public.workshops w on w.methodology_id = s.methodology_id
 		where w.id = $1 and s.stage_type = $2
 		order by s.sequence_number
-		limit 1`, workshopID, kind.StageType).Scan(&pairs)
+		limit 1`, workshopID, kind.StageType).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// requireStageForKind has already refused this case with a better
-		// message; the default keeps us from returning an empty target.
-		return kind.Pairing.DefaultTarget, nil
+		// message; the default keeps us from returning no target at all.
+		return []string{kind.Pairing.DefaultTarget}, nil
 	}
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	if pairs == nil || *pairs == "" {
-		return kind.Pairing.DefaultTarget, nil
+	if len(raw) == 0 {
+		return []string{kind.Pairing.DefaultTarget}, nil
 	}
-	return *pairs, nil
+	var keys []string
+	if err := json.Unmarshal(raw, &keys); err != nil {
+		return nil, err
+	}
+	if len(keys) == 0 {
+		return []string{kind.Pairing.DefaultTarget}, nil
+	}
+	return keys, nil
+}
+
+// resolvedPair is where one relationship's endpoints go and what they are.
+//
+// THE COLUMNS ARE PER ENDPOINT, not per stage, which is the whole of the
+// platform change behind a.ix. A note paired against a theme writes
+// `source_factor_id` and `target_synthesis_id`, so one target kind could not
+// have supplied both column names.
+type resolvedPair struct {
+	SourceCol, TargetCol   string
+	SourceKind, TargetKind string
+	SourceID, TargetID     string
+	TypeID                 string
 }
 
 // resolvePairing validates a paired kind's endpoints and relationship type,
@@ -1058,40 +1102,62 @@ func relatePairsKind(ctx context.Context, pool *pgxpool.Pool, kind *objects.Kind
 // and is REFUSED with both named — not silently resolved to the first, and not
 // reported as "invalid category", which would send somebody looking for a
 // mistake they did not make.
+// EACH ENDPOINT IS RESOLVED ON ITS OWN (UAT a.ix, 2026-12-03). The stage says
+// which kinds it ADMITS; which kind an endpoint IS comes from finding the id.
+// That is what lets the top-rated items of a category be notes and themes
+// ranked together and still be pairable against one another.
 func resolvePairing(ctx context.Context, pool *pgxpool.Pool, kind *objects.Kind,
-	workshopID string, body *writeObjectBody) (target objects.PairTarget, src, tgt, typeID string, msg string) {
+	workshopID string, body *writeObjectBody) (out resolvedPair, msg string) {
 
-	pairsKind, err := relatePairsKind(ctx, pool, kind, workshopID)
+	pairsKinds, err := relatePairsKinds(ctx, pool, kind, workshopID)
 	if err != nil {
-		return target, "", "", "", err.Error()
+		return out, err.Error()
 	}
-	target = kind.Pairing.TargetFor(pairsKind)
+	admitted := kind.Pairing.TargetsFor(pairsKinds)
+	admittedNouns := kind.Pairing.NounsFor(admitted)
 
 	if body.SourceID == nil || body.TargetID == nil || body.RelationshipTypeKey == nil {
-		return target, "", "", "", "source_id, target_id and relationship_type_key are all required."
+		return out, "source_id, target_id and relationship_type_key are all required."
 	}
 	if *body.SourceID == *body.TargetID {
-		return target, "", "", "", fmt.Sprintf("A relationship must join two different %ss.", target.Noun)
+		return out, "A relationship must join two different things."
 	}
 
 	var srcCat, tgtCat string
 	for _, p := range []struct {
 		id    string
 		cat   *string
+		col   *string
+		kindP *string
 		which string
-	}{{*body.SourceID, &srcCat, "source"}, {*body.TargetID, &tgtCat, "target"}} {
-		// Belongs to this workshop? Asked separately from the category, so
-		// "no such theme here" and "that theme cites nothing" are different
-		// answers. Derived categories return zero rows for both, and telling
-		// somebody their theme is in the wrong workshop when it is simply
-		// empty would be a confidently wrong message.
-		var exists bool
-		if err := pool.QueryRow(ctx, fmt.Sprintf(
-			`select exists (select 1 from public.%s where id = $1 and workshop_id = $2)`,
-			target.Table), p.id, workshopID).Scan(&exists); err != nil {
-			return target, "", "", "", err.Error()
+		isSrc bool
+	}{
+		{*body.SourceID, &srcCat, &out.SourceCol, &out.SourceKind, "source", true},
+		{*body.TargetID, &tgtCat, &out.TargetCol, &out.TargetKind, "target", false},
+	} {
+		// WHICH ADMITTED KIND IS THIS? Asked of the admitted set in a stable
+		// order, so a mixed stage resolves deterministically. An id can only be
+		// in one of these tables anyway — they are separate uuid primary keys —
+		// so the order decides nothing but the SQL's shape.
+		var found objects.PairTarget
+		var foundKey string
+		for _, key := range kind.Pairing.TargetKeys() {
+			t, ok := admitted[key]
+			if !ok {
+				continue
+			}
+			var exists bool
+			if err := pool.QueryRow(ctx, fmt.Sprintf(
+				`select exists (select 1 from public.%s where id = $1 and workshop_id = $2)`,
+				t.Table), p.id, workshopID).Scan(&exists); err != nil {
+				return out, err.Error()
+			}
+			if exists {
+				found, foundKey = t, key
+				break
+			}
 		}
-		if !exists {
+		if foundKey == "" {
 			// WRONG KIND IS NOT WRONG WORKSHOP, and saying so matters.
 			// Passing a factor id to a stage that pairs themes used to be
 			// refused with "Both themes must belong to this workshop" — the id
@@ -1100,40 +1166,45 @@ func resolvePairing(ctx context.Context, pool *pgxpool.Pool, kind *objects.Kind,
 			// Same family as explainMailFailure blaming missing SMTP for a rate
 			// limit: name the actual cause or quote nothing.
 			for _, key := range kind.Pairing.TargetKeys() {
-				other := kind.Pairing.Targets[key]
-				if other.Table == target.Table {
+				if _, ok := admitted[key]; ok {
 					continue
 				}
+				other := kind.Pairing.Targets[key]
 				var isOther bool
 				if err := pool.QueryRow(ctx, fmt.Sprintf(
 					`select exists (select 1 from public.%s where id = $1 and workshop_id = $2)`,
 					other.Table), p.id, workshopID).Scan(&isOther); err == nil && isOther {
-					return target, "", "", "", fmt.Sprintf(
-						"The %s is a %s, but this stage pairs %ss.", p.which, other.Noun, target.Noun)
+					return out, fmt.Sprintf(
+						"The %s is a %s, but this stage pairs %s.", p.which, other.Noun, admittedNouns)
 				}
 			}
-			return target, "", "", "", fmt.Sprintf("Both %ss must belong to this workshop.", target.Noun)
+			return out, fmt.Sprintf("Both ends must be %s in this workshop.", admittedNouns)
 		}
+		*p.col = found.SourceCol
+		if !p.isSrc {
+			*p.col = found.TargetCol
+		}
+		*p.kindP = foundKey
 
-		cats, err := categoriesOf(ctx, pool, target, p.id, workshopID)
+		cats, err := categoriesOf(ctx, pool, found, p.id, workshopID)
 		if err != nil {
-			return target, "", "", "", err.Error()
+			return out, err.Error()
 		}
 		switch len(cats) {
 		case 1:
 			*p.cat = cats[0]
 		case 0:
-			return target, "", "", "", fmt.Sprintf(
+			return out, fmt.Sprintf(
 				"The %s %s has no category yet — a theme takes its category from the notes it groups, so it needs at least one.",
-				p.which, target.Noun)
+				p.which, found.Noun)
 		default:
 			names, err := categoryNames(ctx, pool, cats)
 			if err != nil {
-				return target, "", "", "", err.Error()
+				return out, err.Error()
 			}
-			return target, "", "", "", fmt.Sprintf(
+			return out, fmt.Sprintf(
 				"The %s %s spans %s, so it has no single category to pair on. Split it, or pair a %s whose notes are all from one category.",
-				p.which, target.Noun, strings.Join(names, " and "), target.Noun)
+				p.which, found.Noun, strings.Join(names, " and "), found.Noun)
 		}
 	}
 
@@ -1143,21 +1214,24 @@ func resolvePairing(ctx context.Context, pool *pgxpool.Pool, kind *objects.Kind,
 		from public.methodology_relationship_types mrt
 		join public.workshops w on w.methodology_id = mrt.methodology_id
 		where w.id = $1 and mrt.key = $2`, workshopID, *body.RelationshipTypeKey,
-	).Scan(&typeID, &wantSrc, &wantTgt, &typeName)
+	).Scan(&out.TypeID, &wantSrc, &wantTgt, &typeName)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return target, "", "", "", "Unknown relationship type for this workshop's methodology."
+		return out, "Unknown relationship type for this workshop's methodology."
 	}
 	if err != nil {
-		return target, "", "", "", err.Error()
+		return out, err.Error()
 	}
 
 	if wantSrc != "" && srcCat != wantSrc {
-		return target, "", "", "", fmt.Sprintf("The source %s's category is not valid for %s.", target.Noun, typeName)
+		return out, fmt.Sprintf("The source %s's category is not valid for %s.",
+			kind.Pairing.Targets[out.SourceKind].Noun, typeName)
 	}
 	if wantTgt != "" && tgtCat != wantTgt {
-		return target, "", "", "", fmt.Sprintf("The target %s's category is not valid for %s.", target.Noun, typeName)
+		return out, fmt.Sprintf("The target %s's category is not valid for %s.",
+			kind.Pairing.Targets[out.TargetKind].Noun, typeName)
 	}
-	return target, *body.SourceID, *body.TargetID, typeID, ""
+	out.SourceID, out.TargetID = *body.SourceID, *body.TargetID
+	return out, ""
 }
 
 // categoriesOf returns the factor categories one endpoint belongs to.

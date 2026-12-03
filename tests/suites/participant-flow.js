@@ -425,14 +425,26 @@ runSuite("participant-flow", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS 
       "on a 1-5 scale", `${tp?.scale_min}-${tp?.scale_max}`);
     r.ok(tp?.aggregate === "mean", "aggregated as a mean", tp?.aggregate);
     r.ok(tp?.per_participant === true, "one rating per person", tp?.per_participant);
-    r.ok(JSON.stringify(tp?.allowed_roles) === '["participant"]',
-      "participants only — the facilitator decides when rating stops",
+    // WHO RATES A THEME CHANGED DIRECTION (UAT b.v, 2026-12-03).
+    //
+    // It was participants only, on a separation of duties: the facilitator
+    // decides when rating stops, so their own rating averaged in would carry
+    // more weight than anybody else's. Participants no longer touch themes at
+    // all — "participants no longer create themes, and no longer see themes"
+    // — which made a participants-only weight a control with NO HOLDER, the
+    // defect shape this codebase keeps removing. So it moved, and this check
+    // moved with it rather than being deleted.
+    r.ok(JSON.stringify(tp?.allowed_roles) === '["facilitator","analyst"]',
+      "the people running the analysis rate the themes — participants see them read-only (b.v)",
+      JSON.stringify(tp?.allowed_roles));
+    r.ok(!tp?.allowed_roles?.includes("participant"),
+      "...and a participant is not among them, which is the half b.v asked for",
       JSON.stringify(tp?.allowed_roles));
 
     // ================================================================
     // It actually works, end to end, with no Go written for it
     // ================================================================
-    r.section("a participant rates a theme through the generic weights route");
+    r.section("a facilitator rates a theme through the generic weights route");
 
     const factors = (await P("GET", `/workshops/${WS}/factors`)).data;
     const strengths = factors.filter((f) => f.category_key === "strength").slice(0, 2);
@@ -444,40 +456,45 @@ runSuite("participant-flow", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS 
     if (mk.data) created.syntheses.push(mk.data.id);
     const T = mk.data?.id;
 
-    let set = await P("PUT", `/workshops/${WS}/syntheses/${T}/weights/theme_priority`,
+    let set = await F("PUT", `/workshops/${WS}/syntheses/${T}/weights/theme_priority`,
       { value: 4 });
-    r.ok(set.success, "a participant may rate it 4", set.error?.message);
+    r.ok(set.success, "a facilitator may rate it 4", set.error?.message);
 
-    let w = (await P("GET", `/workshops/${WS}/weights`)).data;
+    let w = (await F("GET", `/workshops/${WS}/weights`)).data;
     const total = w.totals.find((t) => t.object_id === T && t.weight_key === "theme_priority");
     r.ok(Number(total?.value) === 4, "the group figure is 4", total?.value);
     // TWO NUMBERS, NEVER ONE — the rule the leaderboard and the report follow.
     // A figure with no backing reads as agreement when one person produced it.
     r.ok(Number(total?.voters) === 1, "and it says one person is behind it", total?.voters);
     r.ok(Number(w.mine.find((v) => v.object_id === T)?.value) === 4,
-      "the participant's own rating comes back to them");
+      "the rater's own rating comes back to them");
 
     r.section("the scale is enforced from the definition, not from the client");
     for (const bad of [0, 6, 2.5]) {
-      const refused = await P("PUT", `/workshops/${WS}/syntheses/${T}/weights/theme_priority`,
+      const refused = await F("PUT", `/workshops/${WS}/syntheses/${T}/weights/theme_priority`,
         { value: bad });
       r.ok(!refused.success, `${bad} is refused`, refused.error?.message ?? "accepted");
     }
 
     r.section("a role outside allowed_roles is refused");
-    // THE ASSERTION THAT CATCHES SOMEBODY WIDENING THE ROLES. The facilitator
-    // is a full member with every other permission on this workshop, so a
-    // refusal here can only come from allowed_roles.
-    const asFac = await F("PUT", `/workshops/${WS}/syntheses/${T}/weights/theme_priority`,
+    // THE ASSERTION THAT CATCHES SOMEBODY WIDENING THE ROLES AGAIN, now
+    // pointed at the participant — which is exactly what b.v withdrew. A
+    // participant is a full member of this workshop with every other
+    // permission on it (they capture, they vote), so a refusal here can only
+    // come from allowed_roles and not from membership. That distinction is
+    // what a weights check got wrong once before: it asserted a participant
+    // could not set a restricted weight while they were not a member of that
+    // workshop at all, so the 403 proved nothing.
+    const asPart = await P("PUT", `/workshops/${WS}/syntheses/${T}/weights/theme_priority`,
       { value: 5 });
-    r.ok(!asFac.success, "a facilitator may not rate a theme", asFac.error?.message ?? "accepted");
-    const asAnalyst = await A("PUT", `/workshops/${WS}/syntheses/${T}/weights/theme_priority`,
-      { value: 5 });
-    r.ok(!asAnalyst.success, "nor an analyst", asAnalyst.error?.message ?? "accepted");
+    r.ok(!asPart.success, "a participant may not rate a theme (b.v)", asPart.error?.message ?? "accepted");
+    r.ok(/role/i.test(asPart.error?.message ?? ""),
+      "...and the refusal is about their ROLE, not about membership or the scale",
+      asPart.error?.message);
     // And the refusal did not quietly record anything.
     w = (await F("GET", `/workshops/${WS}/weights`)).data;
     r.ok(Number(w.totals.find((t) => t.object_id === T)?.voters) === 1,
-      "the refused ratings left the figure alone",
+      "the refused rating left the figure alone",
       w.totals.find((t) => t.object_id === T)?.voters);
 
     r.section("the mean is a mean, across two real people");

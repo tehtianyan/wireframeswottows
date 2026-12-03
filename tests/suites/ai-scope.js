@@ -84,7 +84,27 @@ runSuite("ai-scope", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
 
   const capture = (await F("GET", `/workshops/${WS}/ai?stage_key=${captureStage}`)).data;
   const stageOnly = capture.functions.filter((f) => f.scope === "stage");
-  r.ok(stageOnly.length >= 1, "the capture stage has at least one stage action", stageOnly.length);
+  // THE CAPTURE STAGE'S ASSISTANT IS NOW THE TIDY-UP, AND NOTHING ELSE.
+  //
+  // This asserted "at least one stage action", which was true only while
+  // `artifact_suggestion` existed — removed in UAT b.ii, because the room
+  // writes its own notes. So the claim is restated as the relationship the
+  // engine actually holds: every stage action offered here is a CAPTURE
+  // action, and what the board offers instead is reported as a tidy-up rather
+  // than listed among the functions (`output_kind: changeset` cannot be
+  // executed through this panel, which is why `GET /ai` reports it
+  // separately).
+  r.ok(stageOnly.every((f) => f.stage_type === "capture"),
+    "every stage action offered on a capture stage is a capture action",
+    stageOnly.map((f) => `${f.function_key}:${f.stage_type}`).join(",") || "(none)");
+  r.ok(capture.board_cleanup === true,
+    "and the board's own assistant is the tidy-up, reported separately because a changeset cannot be executed from the panel",
+    String(capture.board_cleanup));
+  r.ok(
+    !capture.functions.some((f) => f.function_key === "artifact_suggestion"),
+    "'Generate Artifact Suggestions' is gone (UAT b.ii) — the room writes its own notes, and Deduplicate and Fix is what the assistant earns on this board",
+    capture.functions.map((f) => f.function_key).join(","),
+  );
   r.ok(
     !stageOnly.some((f) => ["challenge", "traceability_explanation", "workshop_summary"].includes(f.function_key)),
     "and none of the three misplaced functions is among them",

@@ -17,6 +17,7 @@ package objects
 import (
 	"fmt"
 	"sort"
+	"strings"
 )
 
 // Field is a kind-specific column beyond the shared ones. The UI renders its
@@ -153,6 +154,60 @@ func (p *Pairing) TargetFor(pairs string) PairTarget {
 	return p.Targets[p.DefaultTarget]
 }
 
+// TargetsFor resolves a relate stage's `pairs` list to the targets it admits,
+// in TargetKeys() order.
+//
+// A STAGE MAY NOW ADMIT MORE THAN ONE KIND AT ONCE (UAT a.ix, 2026-12-03), and
+// that is why this exists beside TargetFor rather than replacing it.
+//
+// The requirement is that only the top-rated items of each category carry onto
+// the matrix axes, "and to accept both notes and themes as the ranked items".
+// Ranked together, a strength axis can perfectly well offer two notes and one
+// theme while the opportunity axis offers three themes — so the pair the room
+// then drags out is a note against a theme. Resolving ONE target kind for the
+// whole stage cannot express that: it is the endpoints, not the stage, that
+// have a kind.
+//
+// Unknown keys are dropped rather than refused, and an empty result falls back
+// to the default, for the same reason TargetFor does: the list is methodology
+// configuration and a typo there must not make the stage unusable.
+func (p *Pairing) TargetsFor(pairs []string) map[string]PairTarget {
+	out := map[string]PairTarget{}
+	for _, key := range pairs {
+		if t, ok := p.Targets[key]; ok {
+			out[key] = t
+		}
+	}
+	if len(out) == 0 {
+		out[p.DefaultTarget] = p.Targets[p.DefaultTarget]
+	}
+	return out
+}
+
+// NounsFor lists the admitted targets' nouns, plural, for a message somebody
+// reads — "themes", or "notes and themes".
+//
+// It exists so a refusal can name what the stage DOES pair without the handler
+// assuming there is exactly one such noun. The previous wording was built on
+// that assumption ("this stage pairs themes"), and with a mixed set it would
+// have named one of two and sent somebody looking for a rule that is not there.
+func (p *Pairing) NounsFor(admitted map[string]PairTarget) string {
+	nouns := make([]string, 0, len(admitted))
+	for _, key := range p.TargetKeys() {
+		if t, ok := admitted[key]; ok {
+			nouns = append(nouns, t.Noun+"s")
+		}
+	}
+	switch len(nouns) {
+	case 0:
+		return ""
+	case 1:
+		return nouns[0]
+	default:
+		return strings.Join(nouns[:len(nouns)-1], ", ") + " and " + nouns[len(nouns)-1]
+	}
+}
+
 // ParentRef is CONTAINMENT, and it is deliberately not an EvidenceLink.
 //
 // The distinction is load-bearing. Evidence is citation: many-to-many, "this
@@ -272,7 +327,14 @@ type Kind struct {
 	// recommendation commits the organisation to work, so §3.17 still holds
 	// for them — and `objects.js` asserts that a participant is still refused
 	// there, or this becomes "participants may do anything".
-	ContributorRoles []string `json:"contributor_roles,omitempty"`
+	//
+	// SERVED RESOLVED, NEVER RAW. `All()` fills this from Contributors() before
+	// the catalogue goes out, so a nil list reaches the client as the platform
+	// default rather than as `null`. The client needs the answer, not the
+	// override: re-deriving "nil means facilitator and analyst" in React would
+	// be two places answering one question, which is how the capture board came
+	// to offer a stacking gesture the server refused.
+	ContributorRoles []string `json:"contributor_roles"`
 	// ExclusivePairs name fields of which AT MOST ONE may hold a value.
 	//
 	// An action's owner is either somebody on the roster or a typed name, and
@@ -283,8 +345,8 @@ type Kind struct {
 	// it, and keeps objects.go free of any particular kind's field names.
 	ExclusivePairs [][2]string    `json:"exclusive_pairs,omitempty"`
 	Fields         []Field        `json:"fields"`
-	Evidence         []EvidenceLink `json:"evidence"`
-	Pairing          *Pairing       `json:"pairing,omitempty"`
+	Evidence       []EvidenceLink `json:"evidence"`
+	Pairing        *Pairing       `json:"pairing,omitempty"`
 }
 
 // DefaultContributorRoles may create and edit an analysis object whose kind
@@ -304,23 +366,36 @@ func (k *Kind) Contributors() []string {
 // registry is keyed by Kind.Key.
 var registry = map[string]*Kind{
 	"synthesis": {
-		Key:              "synthesis",
-		HasDescription:   true,
-		Table:            "syntheses",
-		Route:            "syntheses",
-		Label:            "Theme",
-		StageType:     "synthesize",
-		TitleRequired: true,
+		Key:            "synthesis",
+		HasDescription: true,
+		Table:          "syntheses",
+		Route:          "syntheses",
+		Label:          "Theme",
+		StageType:      "synthesize",
+		TitleRequired:  true,
 		// A theme's NAME is the claim ("these notes are the same thing"); the
 		// description elaborates on it. The column is nullable and so is this,
 		// which is what lets a theme be made by stacking two notes on the
 		// capture board with nothing but a name.
 		DescriptionRequired: false,
 		DescriptionLabel:    "What this theme says",
-		// PARTICIPANTS GROUP NOTES INTO THEMES. See ContributorRoles on Kind
-		// for why this one kind opens and the others do not.
-		ContributorRoles: []string{"facilitator", "analyst", "participant"},
-		Fields:           []Field{},
+		// PARTICIPANTS SEE THEMES, AND DO NOT MAKE THEM (UAT b.v, 2026-12-03).
+		//
+		// This REVERSES the opening of 2026-11-14, which was itself closing the
+		// gap the participant flow had left between a gesture the board offered
+		// and a server that refused it. The direction changed, not the rule:
+		// "Participants no longer create themes" is a decision about who does
+		// the synthesis, and the user confirmed it against the 6 November
+		// decision that had deliberately given them the gesture.
+		//
+		// So there is no ContributorRoles here at all — synthesis falls back to
+		// the platform default, like every other analysis object. A list
+		// spelling out the default would be a line that reads as a special case
+		// while saying nothing, and the next person would wonder what it was
+		// for. The capture board withholds the stacking gesture to match, which
+		// is the half that has to move with it: a gesture the server refuses is
+		// the defect this kind has already had once.
+		Fields: []Field{},
 		Evidence: []EvidenceLink{
 			{CitesKind: "factor", Table: "synthesis_factors", SelfCol: "synthesis_id", OtherCol: "factor_id", OtherTable: "factors"},
 		},
@@ -372,13 +447,13 @@ var registry = map[string]*Kind{
 		},
 	},
 	"insight": {
-		Key:              "insight",
-		HasDescription:   true,
-		Table:            "insights",
-		Route:            "insights",
-		Label:            "Insight",
-		StageType:     "interpret",
-		TitleRequired: true,
+		Key:            "insight",
+		HasDescription: true,
+		Table:          "insights",
+		Route:          "insights",
+		Label:          "Insight",
+		StageType:      "interpret",
+		TitleRequired:  true,
 		// `insights.description` is `not null`.
 		DescriptionRequired: true,
 		DescriptionLabel:    "What this insight says",
@@ -424,25 +499,25 @@ var registry = map[string]*Kind{
 		Evidence:            []EvidenceLink{},
 	},
 	"recommendation": {
-		Key:              "recommendation",
-		HasDescription:   true,
-		Table:            "recommendations",
-		Route:            "recommendations",
-		Label:            "Recommendation",
-		StageType:     "recommend",
+		Key:            "recommendation",
+		HasDescription: true,
+		Table:          "recommendations",
+		Route:          "recommendations",
+		Label:          "Recommendation",
+		StageType:      "recommend",
 		// Created from the matrix cell as well as from the Recommendations
 		// stage. The relate rule requires the stage to DECLARE `actions`, so
 		// Business Model Canvas and Transformation Planning — both of which
 		// have relate stages and neither of which asked for this — are
 		// untouched.
-		HostedBy:      []HostedRule{{StageType: "relate", RequiresConfigKey: "actions"}},
-		Ordered:       true,
+		HostedBy: []HostedRule{{StageType: "relate", RequiresConfigKey: "actions"}},
+		Ordered:  true,
 		// A recommendation is the only kind that outlives the workshop as a
 		// piece of work somebody has to do, so it is the only one with a
 		// delivery state. A theme or an insight is a finding; it is never
 		// "in progress".
-		DeliveryCol: "delivery_state",
-		Parent:      &ParentRef{Column: "initiative_id", Kind: "initiative", Table: "initiatives"},
+		DeliveryCol:   "delivery_state",
+		Parent:        &ParentRef{Column: "initiative_id", Kind: "initiative", Table: "initiatives"},
 		TitleRequired: true,
 		// NULLABLE SINCE 2026-11-09, and the column was what changed.
 		//
@@ -508,7 +583,7 @@ var registry = map[string]*Kind{
 				}},
 			{Name: "value_basis", Label: "How it was worked out", Type: "text",
 				Group: DeliveryGroup,
-				Help: "One line, so the figure can be argued with later."},
+				Help:  "One line, so the figure can be argued with later."},
 		},
 		Evidence: []EvidenceLink{
 			{CitesKind: "insight", Table: "recommendation_insights", SelfCol: "recommendation_id", OtherCol: "insight_id", OtherTable: "insights"},
@@ -585,9 +660,21 @@ func All() []*Kind {
 	out := make([]*Kind, 0, len(registry))
 	// Stable order so the catalogue response doesn't churn between calls.
 	for _, key := range []string{"synthesis", "factor_relationship", "initiative", "insight", "recommendation"} {
-		if k, ok := registry[key]; ok {
-			out = append(out, k)
+		k, ok := registry[key]
+		if !ok {
+			continue
 		}
+		// A COPY, with ContributorRoles RESOLVED. The registry entry keeps nil
+		// meaning "the default"; the catalogue must state the answer, because a
+		// client that received `null` would have to re-derive the default and
+		// could then disagree with the server about who may write.
+		//
+		// Copied rather than filled in place: the registry is a package
+		// variable read by every request, and writing to it here would be a
+		// data race on the first concurrent call.
+		c := *k
+		c.ContributorRoles = k.Contributors()
+		out = append(out, &c)
 	}
 	return out
 }
