@@ -7,6 +7,7 @@ import {
   Grid2x2,
   Layers,
   Loader2,
+  Minus,
   Plus,
   Radio,
   Sparkles,
@@ -20,7 +21,7 @@ import { cn } from "@/lib/utils";
 import { MAX_FACTOR_TITLE, MAX_OBJECT_TITLE } from "@/lib/limits";
 import { useBoardDrag, type DropTarget } from "@/lib/useBoardDrag";
 import { splitStages, stageGate, synthesisWeightKeys } from "@/lib/stages";
-import { StickyNote, type NoteScore } from "./StickyNote";
+import { StickyNote, type NoteScore, type NoteVote } from "./StickyNote";
 import { CleanupPanel } from "./CleanupPanel";
 import { ThemeRating } from "./ThemeRating";
 import { useFactorChannel, type ChannelStatus } from "@/lib/useFactorChannel";
@@ -618,6 +619,112 @@ export function CaptureBoard({
     return m;
   }, [weightsQuery.data, scoreDefinition]);
 
+  /**
+   * VOTING ON THE WALL (UAT b.vii).
+   *
+   * THE BUDGETED WEIGHT, FOUND BY ITS CONSTRAINT rather than by its key. A
+   * literal "vote" here would be the same bug the weights package forbids:
+   * `scoreDefinition` above takes the first factor weight, which for Risk or
+   * Capability is a `single` rating with no pool at all, and offering thumbs
+   * on one of those would be offering a control with nothing behind it.
+   */
+  const voteDefinition: WeightDefinition | null = useMemo(() => {
+    const defs = weightsQuery.data?.definitions ?? [];
+    return defs.find(
+      (d) => d.applies_to === "factor" && d.constraint_type === "budget"
+        && d.allowed_roles.includes(myRole),
+    ) ?? null;
+  }, [weightsQuery.data, myRole]);
+
+  /** What this person has put on each note, for the budgeted weight. */
+  const myVotes = useMemo(() => {
+    const m = new Map<string, number>();
+    if (!voteDefinition) return m;
+    for (const v of weightsQuery.data?.mine ?? []) {
+      if (v.weight_key === voteDefinition.key) m.set(v.object_id, v.value);
+    }
+    return m;
+  }, [weightsQuery.data, voteDefinition]);
+
+  /**
+   * What is left in a panel's pool — the "3 of 5 left" figure.
+   *
+   * BOTH SCOPES, because the scope is config. A category-scoped budget asks
+   * `spent_by_category`; a workshop-scoped one asks `spent`, and then every
+   * panel reports the same remainder, which is correct: PESTLE's six are one
+   * pool however many panels they are spread over.
+   */
+  const remainingIn = (categoryKey: string): number => {
+    if (!voteDefinition?.constraint_total) return 0;
+    const total = voteDefinition.constraint_total;
+    const spent = voteDefinition.constraint_scope === "category"
+      ? (weightsQuery.data?.spent_by_category?.[voteDefinition.key]?.[categoryKey] ?? 0)
+      : (weightsQuery.data?.spent?.[voteDefinition.key] ?? 0);
+    return Math.max(0, total - spent);
+  };
+
+  const [votingId, setVotingId] = useState<string | null>(null);
+  const setVote = useMutation({
+    mutationFn: (v: { factorId: string; value: number }) =>
+      // "factors" is the route segment, and factors have a weights route
+      // of their own in Go: chi resolves the static segment first and
+      // never falls back to the {kind} wildcard.
+      workshopsApi.setWeight(workshopId, "factors", v.factorId, voteDefinition!.key,
+        v.value > 0 ? v.value : null),
+    onMutate: (v) => setVotingId(v.factorId),
+    onSettled: () => setVotingId(null),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["weights", workshopId] });
+    },
+    // THE SERVER'S SENTENCE, NOT ONE COMPOSED HERE. It names which pool is
+    // full and how much of it is used, and a client-side "no votes left"
+    // would be wrong the moment a facilitator changes the allowance
+    // mid-session — which is exactly what b.vii asks them to be able to do.
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  /**
+   * THE ALLOWANCE, CHANGED MID-SESSION (UAT b.vii).
+   *
+   * Facilitator only, and the server enforces it too. `null` puts the
+   * methodology's own number back rather than removing the budget — a
+   * distinction the endpoint keeps, because "no override" and "no allowance"
+   * are different states and conflating them would let a reset become
+   * unlimited voting.
+   */
+  const setBudget = useMutation({
+    mutationFn: (total: number | null) =>
+      workshopsApi.setWeightBudget(workshopId, voteDefinition!.key, total),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ["weights", workshopId] });
+      // NOBODY'S VOTES ARE TAKEN BACK by lowering it; they are simply unable
+      // to spend more. Saying so is the point — the facilitator finds out
+      // from the product that somebody is already over, rather than from a
+      // participant whose screen now reads oddly.
+      const over = res?.already_over ?? 0;
+      toast.success(
+        res?.overridden === false
+          ? "Allowance back to the methodology's default."
+          : over > 0
+            ? `Allowance set. ${over} ${over === 1 ? "person has" : "people have"} already spent more — nothing was taken back.`
+            : "Allowance set.",
+      );
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  /** The vote control for one note, or null when voting does not apply. */
+  const voteFor = (f: Factor): NoteVote | null => {
+    if (!voteDefinition) return null;
+    if (!categoryOpen(f.category_key)) return null;
+    return {
+      mine: myVotes.get(f.id) ?? 0,
+      remaining: remainingIn(f.category_key),
+      busy: votingId === f.id,
+      onChange: (next: number) => setVote.mutate({ factorId: f.id, value: Math.max(0, next) }),
+    };
+  };
+
   // Which theme each note belongs to, and each theme's own note list.
   const themes = useMemo(() => {
     const byFactor = new Map<string, WorkObject>();
@@ -1069,6 +1176,18 @@ export function CaptureBoard({
         status={status}
         present={present}
         facilitator={facilitator}
+        {...(facilitator && voteDefinition?.constraint_total
+          ? {
+              budget: {
+                name: voteDefinition.name,
+                total: voteDefinition.constraint_total,
+                perCategory: voteDefinition.constraint_scope === "category",
+                overridden: voteDefinition.budget_is_overridden,
+                busy: setBudget.isPending,
+                onSet: (total: number | null) => setBudget.mutate(total),
+              },
+            }
+          : {})}
         {...(contributor
           ? {
               selecting,
@@ -1187,6 +1306,11 @@ export function CaptureBoard({
             canAdd={canAddTo(category.key)}
             canMove={contributor}
             open={categoryOpen(category.key)}
+            voteFor={voteFor}
+            {...(voteDefinition
+              ? { voteState: { name: voteDefinition.name, remaining: remainingIn(category.key),
+                               total: voteDefinition.constraint_total ?? 0 } }
+              : {})}
             {...(category.key === focusedKey && aiSlot ? { assist: aiSlot } : {})}
             {...(renderThemeRating ? { renderThemeRating } : {})}
             drag={dragging.drag}
@@ -1345,6 +1469,82 @@ function SelectionBar({
   );
 }
 
+/**
+ * The allowance, settable from the board while the session runs (UAT b.vii).
+ *
+ * A STEPPER, NOT A TEXT FIELD. The number is small and the change is made in
+ * front of a room: two taps beats selecting the contents of a box and typing
+ * over them, and there is no half-typed state that could be saved by accident.
+ *
+ * IT SAYS WHOSE NUMBER IT IS. A facilitator who sets 3, sees 3, and is not
+ * told whether that is theirs or the methodology's cannot tell a successful
+ * save from a silent failure — the same reason the API returns `overridden`.
+ * "Default" beside the figure is the methodology's; "Reset" appears only when
+ * there is something of their own to clear.
+ */
+function BudgetControl({
+  budget,
+}: {
+  budget: {
+    name: string;
+    total: number;
+    perCategory: boolean;
+    overridden: boolean;
+    onSet: (total: number | null) => void;
+    busy: boolean;
+  };
+}) {
+  return (
+    <div className="flex shrink-0 items-center gap-1.5">
+      <span className="label-caps" title={
+        budget.perCategory
+          ? `Each person's ${budget.name.toLowerCase()} allowance in EACH panel`
+          : `Each person's ${budget.name.toLowerCase()} allowance across the whole workshop`
+      }>
+        {budget.perCategory ? "per panel" : "allowance"}
+      </span>
+      <div className="inline-flex items-center rounded border border-border">
+        <button
+          type="button"
+          disabled={budget.busy || budget.total <= 1}
+          onClick={() => budget.onSet(budget.total - 1)}
+          aria-label={`Reduce the ${budget.name.toLowerCase()} allowance`}
+          className="px-1.5 py-0.5 text-muted-foreground transition-colors hover:text-foreground disabled:opacity-30"
+        >
+          <Minus className="size-3" />
+        </button>
+        <span className="min-w-[1.5rem] text-center font-mono text-[11px] font-semibold tabular-nums">
+          {budget.total}
+        </span>
+        <button
+          type="button"
+          disabled={budget.busy}
+          onClick={() => budget.onSet(budget.total + 1)}
+          aria-label={`Raise the ${budget.name.toLowerCase()} allowance`}
+          className="px-1.5 py-0.5 text-muted-foreground transition-colors hover:text-foreground disabled:opacity-30"
+        >
+          <Plus className="size-3" />
+        </button>
+      </div>
+      {budget.overridden ? (
+        <button
+          type="button"
+          disabled={budget.busy}
+          onClick={() => budget.onSet(null)}
+          title="Put the methodology's own allowance back"
+          className="font-mono text-[10px] text-muted-foreground underline-offset-2 hover:underline"
+        >
+          reset
+        </button>
+      ) : (
+        <span className="font-mono text-[10px] text-muted-foreground" title="This is the methodology's own figure, not one set for this workshop">
+          default
+        </span>
+      )}
+    </div>
+  );
+}
+
 function BoardToolbar({
   view,
   onView,
@@ -1358,6 +1558,7 @@ function BoardToolbar({
   selecting,
   onSelecting,
   steps,
+  budget,
 }: {
   view: ViewMode;
   onView: (v: ViewMode) => void;
@@ -1377,6 +1578,19 @@ function BoardToolbar({
   onSelecting?: (on: boolean) => void;
   /** The three-step readout, or undefined when this board has no theming. */
   steps?: FlowStep[];
+  /**
+   * The allowance a facilitator can change mid-session (UAT b.vii), or
+   * undefined when there is no budgeted weight to change — in which case no
+   * control appears, rather than one that saves nothing.
+   */
+  budget?: {
+    name: string;
+    total: number;
+    perCategory: boolean;
+    overridden: boolean;
+    onSet: (total: number | null) => void;
+    busy: boolean;
+  };
 }) {
   return (
     <section
@@ -1415,6 +1629,8 @@ function BoardToolbar({
         <LiveState status={status} />
         <Presence present={present} />
       </div>
+
+      {budget && <BudgetControl budget={budget} />}
 
       {/* SELECT MODE IS THE TOUCH PATH. On a mouse, Ctrl/Cmd-click a note and
           the checkboxes appear by themselves, so this is the way in for a
@@ -1661,6 +1877,8 @@ function Quadrant({
   canAdd,
   canMove,
   open,
+  voteFor,
+  voteState,
   assist,
   drag,
   target,
@@ -1687,6 +1905,14 @@ function Quadrant({
   scores: Map<string, NoteScore>;
   canAdd: boolean;
   canMove: boolean;
+  /** The caller's vote on one note, or null when voting does not apply here. */
+  voteFor: (f: Factor) => NoteVote | null;
+  /**
+   * This panel's own pool, for the "3 of 5 left" line. Absent when the
+   * methodology declares no budgeted factor weight the caller may set — in
+   * which case no readout is drawn at all, rather than one reading 0 of 0.
+   */
+  voteState?: { name: string; remaining: number; total: number };
   /**
    * Has the session reached this grid? `src/lib/stages.ts` decides; see the
    * note on `categoryOpen` for why it is derived rather than stored.
@@ -1861,6 +2087,7 @@ function Quadrant({
                 canEdit={canMove}
                 canMove={canMove}
                 score={scores.get(block.factor.id) ?? null}
+                vote={voteFor(block.factor)}
                 selected={selected.has(block.factor.id)}
                 selectable={selecting}
                 onToggleSelect={canMove ? () => onToggleSelect(block.factor.id) : undefined}
@@ -1900,6 +2127,7 @@ function Quadrant({
                   scores={scores}
                   canEdit={canMove}
                   canMove={canMove}
+                  voteFor={voteFor}
                   isTarget={target?.kind === "theme" && target.themeId === block.theme.id}
                   draggingId={drag?.factorId ?? null}
                   carriedIds={
@@ -1941,6 +2169,18 @@ function Quadrant({
             whichever panels had notes, which is the misalignment again from a
             second cause. */}
         <div className="mt-auto shrink-0">
+          {/* WHAT YOU HAVE LEFT IN THIS PANEL — shown, never enforced.
+              "Must use all their votes" was asked for and is deliberately not
+              a gate: a participant who steps out must not trap the room, and
+              auto-spreading what they did not spend would invent opinions
+              that then feed the TOWS top three. So this is a count, and the
+              room can see who has finished without anybody being held up. */}
+          {open && voteState && voteState.total > 0 && (
+            <p className="border-t border-border/60 px-3 py-1.5 font-mono text-[10px] text-muted-foreground">
+              {voteState.remaining} of {voteState.total} {voteState.name.toLowerCase()} left
+              {voteState.remaining === 0 && " — you have finished this panel"}
+            </p>
+          )}
           {/* Keyboard equivalent of dragging, so recategorising is not mouse-only. */}
           {/* The keyboard route into a panel has to follow the same rule as
               the drag, or the gate is a mouse-only affordance — which is
@@ -2039,6 +2279,7 @@ function ThemeStack({
   factors,
   category,
   scores,
+  voteFor,
   canEdit,
   canMove,
   isTarget,
@@ -2057,6 +2298,8 @@ function ThemeStack({
   factors: Factor[];
   category: FactorCategory;
   scores: Map<string, NoteScore>;
+  /** Same control as on a loose note: being in a theme does not change the vote. */
+  voteFor: (f: Factor) => NoteVote | null;
   canEdit: boolean;
   /** The group's rating of this theme, when the methodology declares one. */
   rating?: ReactNode;
@@ -2138,6 +2381,7 @@ function ThemeStack({
               themed
               isDragging={draggingId === f.id || carriedIds.has(f.id)}
               score={scores.get(f.id) ?? null}
+              vote={voteFor(f)}
               selected={selected.has(f.id)}
               selectable={selecting}
               onToggleSelect={canMove ? () => onToggleSelect(f.id) : undefined}

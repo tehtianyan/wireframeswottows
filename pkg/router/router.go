@@ -148,6 +148,10 @@ func New() http.Handler {
 			// sitting beside the {kind} wildcard below, so it is registered
 			// first, like "ai" and "reports". router_test.go guards this.
 			r.Get("/{id}/weights", handlers.GetWeights)
+			// The per-workshop allowance a facilitator sets mid-session.
+			// "weights" is a literal here, so this sits above the {kind}
+			// wildcard with the rest; router_test.go guards the precedence.
+			r.Put("/{id}/weights/{weightKey}/budget", handlers.SetWorkshopBudget)
 
 			// Voting is one instance of a weight. These two endpoints are
 			// adapters kept for the prioritization UI and the UAT cases that

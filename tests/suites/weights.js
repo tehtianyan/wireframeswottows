@@ -23,25 +23,64 @@ runSuite("weights", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
 
   try {
     const factors = (await P("GET", `/workshops/${WS}/factors`)).data;
-    const [f1, f2] = factors;
+    // TWO NOTES IN ONE CATEGORY AND ONE IN ANOTHER, because the budget is
+    // counted per category now (UAT b.vii) and "the first two factors" could
+    // be either. The whole point of the scope is that the third behaves
+    // differently from the second.
+    const live = factors.filter((f) => f.state !== "archived");
+    const sameCat = live.find((f) => f.category_key === live[0].category_key
+      && f.id !== live[0].id);
+    const otherCat = live.find((f) => f.category_key !== live[0].category_key);
+    const f1 = live[0];
+    const f2 = sameCat ?? live[1];
 
     // ---- voting, unchanged ------------------------------------------
     r.section("the vote budget still comes from methodology config");
     let v = await P("GET", `/workshops/${WS}/votes`);
-    r.ok(v.success && v.data.budget === 20, "SWOT-TOWS budget is 20", v.data?.budget);
-    r.ok(v.data.remaining === v.data.budget - v.data.used,
-      "remaining is consistent with used", v.data?.remaining);
+    // READ FROM CONFIG, NOT RESTATED. This asserted 20 and would have gone red
+    // the day the allowance changed — which it did. Replacing it with 5 would
+    // have rebuilt the same trap one number lower, so what is asserted is that
+    // the endpoint and the weight definition agree about the figure.
+    const wdefs = (await P("GET", `/workshops/${WS}/weights`)).data?.definitions ?? [];
+    const voteWeight = wdefs.find((d) => d.key === "vote");
+    const BUDGET = v.data?.budget;
+    r.ok(v.success && BUDGET === voteWeight?.constraint_total,
+      "the vote endpoint's budget is the one the weight definition carries",
+      `${BUDGET} vs ${voteWeight?.constraint_total}`);
+    r.ok(v.data.scope === voteWeight?.constraint_scope,
+      "...and they agree about what the pool is counted over", v.data?.scope);
+
+    // `remaining === budget - used` HOLDS ONLY FOR ONE POOL, and asserting it
+    // unconditionally is how a per-category budget would look correct while
+    // understating what is left by a factor of four.
+    if (v.data.scope === "category") {
+      const pools = Object.values(v.data.by_category ?? {});
+      r.ok(pools.length > 0, "a category-scoped budget reports a pool per category",
+        pools.length);
+      r.ok(pools.every((p) => p.budget === BUDGET),
+        "...each with the same allowance");
+      r.ok(v.data.remaining === pools.reduce((n, p) => n + p.remaining, 0),
+        "...and remaining is the sum across pools, not budget minus used",
+        `${v.data.remaining} vs ${BUDGET} - ${v.data.used}`);
+    } else {
+      r.ok(v.data.remaining === v.data.budget - v.data.used,
+        "remaining is consistent with used", v.data?.remaining);
+    }
 
     r.section("allocation, idempotency and clearing");
-    let s = await P("PUT", `/workshops/${WS}/factors/${f1.id}/vote`, { value: 3 });
-    r.ok(s.success && s.data.used === 3, "allocate 3", s.data?.used ?? s.error?.message);
+    // ONE SHORT OF THE ALLOWANCE, so there is always room for the +1 below
+    // whatever the configured figure is.
+    const PART = Math.max(1, BUDGET - 1);
+    let s = await P("PUT", `/workshops/${WS}/factors/${f1.id}/vote`, { value: PART });
+    r.ok(s.success && s.data.used === PART, `allocate ${PART}`, s.data?.used ?? s.error?.message);
 
-    s = await P("PUT", `/workshops/${WS}/factors/${f1.id}/vote`, { value: 3 });
-    r.ok(s.success && s.data.used === 3,
+    s = await P("PUT", `/workshops/${WS}/factors/${f1.id}/vote`, { value: PART });
+    r.ok(s.success && s.data.used === PART,
       "re-sending the same total does not double-spend — PRI-12", s.data?.used);
 
-    s = await P("PUT", `/workshops/${WS}/factors/${f2.id}/vote`, { value: 5 });
-    r.ok(s.success && s.data.used === 8, "a second factor adds to the total", s.data?.used);
+    s = await P("PUT", `/workshops/${WS}/factors/${f2.id}/vote`, { value: 1 });
+    r.ok(s.success && s.data.used === PART + 1,
+      "a second factor adds to the total", s.data?.used);
 
     v = await P("GET", `/workshops/${WS}/votes`);
     r.ok(v.data.allocations.length === 2, "both allocations are listed", v.data.allocations.length);
@@ -50,15 +89,37 @@ runSuite("weights", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
       JSON.stringify(v.data.allocations.map((a) => a.vote_value)));
 
     s = await P("PUT", `/workshops/${WS}/factors/${f1.id}/vote`, { value: 0 });
-    r.ok(s.success && s.data.used === 5, "zero clears that allocation — PRI-05", s.data?.used);
+    r.ok(s.success && s.data.used === 1, "zero clears that allocation — PRI-05", s.data?.used);
 
     r.section("the budget is enforced");
-    s = await P("PUT", `/workshops/${WS}/factors/${f1.id}/vote`, { value: 16 });
+    s = await P("PUT", `/workshops/${WS}/factors/${f1.id}/vote`, { value: BUDGET + 1 });
     r.ok(!s.success, "spending past the budget is refused — PRI-06", s.error?.message);
 
-    s = await P("PUT", `/workshops/${WS}/factors/${f1.id}/vote`, { value: 15 });
-    r.ok(s.success && s.data.used === 20 && s.data.remaining === 0,
-      "spending exactly to the budget is allowed", s.data?.used);
+    // Exactly to the allowance, from a clean slate in this category.
+    await P("PUT", `/workshops/${WS}/factors/${f2.id}/vote`, { value: 0 });
+    s = await P("PUT", `/workshops/${WS}/factors/${f1.id}/vote`, { value: BUDGET });
+    r.ok(s.success, "spending exactly to the budget is allowed", s.error?.message ?? s.data?.used);
+
+    // ---- AND THE POOL IS THE CATEGORY'S, NOT THE WORKSHOP'S --------------
+    //
+    // The pair is what gives this meaning. One more in the SAME category is
+    // refused; the same vote in ANOTHER category is accepted. Without the
+    // second half, "refused" would pass just as happily if the budget had
+    // simply been lowered to 5 workshop-wide, which is a different product.
+    if (v.data.scope === "category" && otherCat) {
+      const over = await P("PUT", `/workshops/${WS}/factors/${f2.id}/vote`, { value: 1 });
+      r.ok(!over.success, "one more in the SAME category is refused", over.error?.message);
+      r.ok(/in this category/i.test(over.error?.message ?? ""),
+        "...and the refusal names which pool is full, not 'this workshop'",
+        over.error?.message);
+
+      const elsewhere = await P("PUT", `/workshops/${WS}/factors/${otherCat.id}/vote`,
+        { value: 1 });
+      r.ok(elsewhere.success,
+        "...while the same vote in ANOTHER category is a different pool and is allowed",
+        elsewhere.error?.message);
+      await P("PUT", `/workshops/${WS}/factors/${otherCat.id}/vote`, { value: 0 });
+    }
 
     s = await P("PUT", `/workshops/${WS}/factors/${f1.id}/vote`, { value: -1 });
     r.ok(!s.success, "a negative allocation is refused by the scale", s.error?.message);
@@ -76,19 +137,31 @@ runSuite("weights", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
     const wres = await P("GET", `/workshops/${WS}/weights`);
     r.ok(wres.success, "GET /weights responds", wres.error?.message);
     const voteDef = wres.data?.definitions?.find((d) => d.key === "vote");
-    r.ok(voteDef?.constraint_type === "budget" && voteDef?.constraint_total === 20,
+    r.ok(voteDef?.constraint_type === "budget" && voteDef?.constraint_total === BUDGET,
       "the vote definition carries its budget", JSON.stringify(voteDef?.constraint_total));
     r.ok(voteDef?.scale_max === null, "a vote's scale is unbounded", String(voteDef?.scale_max));
-    r.ok(wres.data?.spent?.vote === 20, "spent agrees with the vote endpoint", wres.data?.spent?.vote);
+    r.ok(wres.data?.spent?.vote === BUDGET,
+      "spent agrees with the vote endpoint", wres.data?.spent?.vote);
+    // THE PER-CATEGORY SPLIT IS PRESENT FOR A CATEGORY-SCOPED BUDGET and
+    // absent otherwise — it is what the board reads for "3 of 5 left", and a
+    // screen that had to work it out itself would eventually offer a vote the
+    // server refuses.
+    if (voteDef?.constraint_scope === "category") {
+      const split = wres.data?.spent_by_category?.vote ?? {};
+      r.ok(split[f1.category_key] === BUDGET,
+        "spent_by_category attributes it to the right category",
+        JSON.stringify(split));
+    }
     const total = wres.data?.totals?.find((t) => t.object_id === f1.id);
-    r.ok(total?.value === 15, "the aggregate sums allocations per object", total?.value);
+    r.ok(total?.value === BUDGET, "the aggregate sums allocations per object", total?.value);
 
-    s = await P("PUT", `/workshops/${WS}/factors/${f1.id}/weights/vote`, { value: 4 });
-    r.ok(s.success && s.data.used === 9,
+    const HALF = Math.max(1, Math.floor(BUDGET / 2));
+    s = await P("PUT", `/workshops/${WS}/factors/${f1.id}/weights/vote`, { value: HALF });
+    r.ok(s.success && s.data.used === HALF,
       "writing a vote through the generic path honours the same budget",
       s.data?.used ?? s.error?.message);
     v = await P("GET", `/workshops/${WS}/votes`);
-    r.ok(v.data.used === 9, "and the vote endpoint sees it", v.data?.used);
+    r.ok(v.data.used === HALF, "and the vote endpoint sees it", v.data?.used);
 
     s = await P("PUT", `/workshops/${WS}/factors/${f1.id}/weights/nonexistent`, { value: 1 });
     r.ok(!s.success, "an undefined weight key is refused", s.error?.message);
@@ -99,22 +172,26 @@ runSuite("weights", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
     // renderer and the roster view. Nothing asserted any of them, which is
     // exactly why they were missed.
     r.section("everything that reports a vote count follows the refactor");
-    // The factor's own aggregate is 4 — what this participant last put on it.
-    // Their 9 is the total across both factors, which is a different number
-    // and the one the budget panel shows.
+    // THE FACTOR'S OWN AGGREGATE AND THE PERSON'S TOTAL ARE DIFFERENT
+    // NUMBERS, which is the whole reason both are asserted. Read from what
+    // was just allocated rather than from literals: the figures move with
+    // the configured allowance, and a hardcoded pair would go red the next
+    // time it changes without anything being wrong.
+    const mineNow = (await P("GET", `/workshops/${WS}/weights`)).data?.mine ?? [];
+    const onF1 = mineNow.find((m) => m.weight_key === "vote" && m.object_id === f1.id)?.value ?? 0;
     const listed = await P("GET", `/workshops/${WS}/factors`);
     const f1Listed = listed.data?.find((f) => f.id === f1.id);
-    const f2Listed = listed.data?.find((f) => f.id === f2.id);
-    r.ok(f1Listed?.votes === 4 && f2Listed?.votes === 5,
+    r.ok(f1Listed?.votes === onF1,
       "the factor list's vote counts read weights, not the retired votes table",
-      `${f1Listed?.votes} and ${f2Listed?.votes}`);
+      `list says ${f1Listed?.votes}, weights say ${onF1}`);
 
     const roster = await c.query(
       `select votes_used from public.workshop_roster
        where workshop_id = $1 and email = $2`, [WS, ACCOUNTS.participant]);
-    r.ok(roster.rows[0]?.votes_used === 9,
+    const spentNow = (await P("GET", `/workshops/${WS}/votes`)).data?.used ?? 0;
+    r.ok(Number(roster.rows[0]?.votes_used) === spentNow,
       "the roster view sums allocations across factors, so the Participants panel is right",
-      roster.rows[0]?.votes_used);
+      `roster ${roster.rows[0]?.votes_used} vs endpoint ${spentNow}`);
 
     // ---- deleting a weighted object ---------------------------------
     //
@@ -123,6 +200,72 @@ runSuite("weights", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
     // polymorphic across five tables — so the rows outlived their factor and
     // kept counting towards the owner's budget. Deleting a factor you had
     // voted on silently spent those votes forever.
+    // ================================================================
+    r.section("the facilitator's allowance, changed mid-session (UAT b.vii)");
+    // ================================================================
+    //
+    // The override used to be `workshops.votes_per_participant` — a column
+    // named after ONE methodology's vocabulary, applied by Go matching on the
+    // literal weight key "vote". That is the hardcoded methodology knowledge
+    // the weights package forbids everywhere else, so it is now
+    // `workshop_weight_budgets`, keyed on (workshop_id, weight_key), naming
+    // no weight and no methodology.
+    // BELOW WHAT IS ALREADY SPENT, derived rather than guessed: the point of
+    // the next two checks is what happens to an allocation that is now over,
+    // and a literal that happened to sit above the current spend would make
+    // them both pass while testing nothing.
+    const allocatedNow = (await P("GET", `/workshops/${WS}/weights`)).data?.spent?.vote ?? 0;
+    const LOWERED = Math.max(1, allocatedNow - 1);
+    r.ok(LOWERED < allocatedNow,
+      "the probe lowers the allowance below what is already allocated",
+      `${LOWERED} < ${allocatedNow}`);
+
+    const asFacilitator = await F("PUT", `/workshops/${WS}/weights/vote/budget`,
+      { constraint_total: LOWERED });
+    r.ok(asFacilitator.success, "a facilitator can set the allowance",
+      asFacilitator.error?.message);
+
+    const lowered = (await P("GET", `/workshops/${WS}/votes`)).data;
+    r.ok(lowered?.budget === LOWERED, "and every reader sees the new figure", lowered?.budget);
+
+    // NOTHING ALREADY SPENT IS TAKEN BACK. Lowering the allowance below what
+    // somebody has allocated leaves their votes alone and refuses the next
+    // one — the alternative is silently removing a vote they cast in good
+    // faith because a number changed on another person's screen.
+    const stillThere = (await P("GET", `/workshops/${WS}/weights`)).data?.spent?.vote ?? 0;
+    r.ok(stillThere === allocatedNow && stillThere > LOWERED,
+      "...and an allocation already above it is left alone, not clawed back", stillThere);
+    r.ok((asFacilitator.data?.already_over ?? 0) > 0,
+      "...while the facilitator is TOLD somebody is already over, so they can say so to the room",
+      asFacilitator.data?.already_over);
+
+    const asParticipant = await P("PUT", `/workshops/${WS}/weights/vote/budget`,
+      { constraint_total: 99 });
+    r.ok(!asParticipant.success,
+      "a participant cannot change what everybody may spend", asParticipant.error?.message);
+
+    // NULL MEANS "BACK TO THE METHODOLOGY'S OWN NUMBER", not "no limit". The
+    // two are different states and conflating them would turn a reset into
+    // unlimited voting.
+    const reset = await F("PUT", `/workshops/${WS}/weights/vote/budget`,
+      { constraint_total: null });
+    r.ok(reset.success && reset.data?.overridden === false,
+      "clearing it returns to the methodology's default", JSON.stringify(reset.data));
+    const back = (await P("GET", `/workshops/${WS}/votes`)).data;
+    r.ok(back?.budget === BUDGET,
+      "...and the figure is the configured one again, not unlimited", back?.budget);
+
+    const notBudgeted = await F("PUT", `/workshops/${WS}/weights/theme_priority/budget`,
+      { constraint_total: 3 });
+    r.ok(!notBudgeted.success,
+      "a weight with no pool cannot be given an allowance — that is a category error, not a smaller number",
+      notBudgeted.error?.message);
+
+    const unknown = await F("PUT", `/workshops/${WS}/weights/no-such-weight/budget`,
+      { constraint_total: 3 });
+    r.ok(!unknown.success && unknown.error?.code === "NOT_FOUND",
+      "an undefined weight key is a 404", unknown.error?.message);
+
     r.section("deleting an object takes its weights with it");
 
     const doomed = await F("POST", `/workshops/${WS}/factors`,

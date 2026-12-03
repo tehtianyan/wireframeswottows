@@ -38,11 +38,36 @@ type VoteAllocation struct {
 	VoteValue int    `json:"vote_value"`
 }
 
+// VotePool is one allowance and what this person has done with it.
+type VotePool struct {
+	Budget    int `json:"budget"`
+	Used      int `json:"used"`
+	Remaining int `json:"remaining"`
+}
+
 type VoteSummary struct {
-	Budget      int              `json:"budget"`
-	Used        int              `json:"used"`
-	Remaining   int              `json:"remaining"`
-	Allocations []VoteAllocation `json:"allocations"`
+	// Budget is the allowance for ONE POOL. With Scope "category" that is the
+	// per-panel figure — five, not twenty — so it must be read together with
+	// Scope rather than on its own.
+	Budget int `json:"budget"`
+	// Scope says what a pool is: "workshop" or "category" (UAT b.vii).
+	Scope string `json:"scope"`
+	// Used is everything this person has allocated in the workshop, whatever
+	// the scope. Unchanged meaning.
+	Used int `json:"used"`
+	// Remaining is what they can still spend IN TOTAL, which for a
+	// category-scoped budget is the sum of what is left in each pool.
+	//
+	// `remaining == budget - used` HOLDS ONLY FOR WORKSHOP SCOPE, and that is
+	// the trap this field has to be read carefully to avoid: with five per
+	// panel across four panels, somebody who has spent five has 15 left and
+	// `5 - 5 = 0` would say they were finished. A caller that needs to know
+	// whether a PARTICULAR panel is exhausted must use ByCategory.
+	Remaining int `json:"remaining"`
+	// ByCategory is per-pool detail, present only for a category-scoped
+	// budget. Keyed by factor category key.
+	ByCategory  map[string]VotePool `json:"by_category,omitempty"`
+	Allocations []VoteAllocation    `json:"allocations"`
 }
 
 // voteDefinition resolves the 'vote' weight for this workshop, with the
@@ -101,12 +126,26 @@ func GetVotes(w http.ResponseWriter, r *http.Request) {
 		failDB(w, err)
 		return
 	}
+	def, err := voteDefinition(r2.Context(), pool, workshopID)
+	if err != nil {
+		failDB(w, err)
+		return
+	}
+	scope := weights.ScopeWorkshop
+	if def != nil && def.ConstraintScope != "" {
+		scope = def.ConstraintScope
+	}
 
 	// Reads weights, not votes: the vote rows were copied across in
 	// 20260920100000_weight_abstraction.sql and this is now the only source.
+	// The category comes along for the per-pool figures; it is null only for
+	// a weight on something other than a factor, which a vote never is.
 	rows, err := pool.Query(r2.Context(), `
-		select object_id::text, value from public.weights
-		where workshop_id = $1 and user_id = $2 and weight_key = 'vote'`,
+		select wt.object_id::text, wt.value, coalesce(mfc.key, '')
+		from public.weights wt
+		left join public.factors f on f.id = wt.object_id
+		left join public.methodology_factor_categories mfc on mfc.id = f.factor_category_id
+		where wt.workshop_id = $1 and wt.user_id = $2 and wt.weight_key = 'vote'`,
 		workshopID, user.ID)
 	if err != nil {
 		failDB(w, err)
@@ -114,11 +153,13 @@ func GetVotes(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 
-	summary := VoteSummary{Budget: budget, Allocations: []VoteAllocation{}}
+	summary := VoteSummary{Budget: budget, Scope: scope, Allocations: []VoteAllocation{}}
+	usedIn := map[string]int{}
 	for rows.Next() {
 		var a VoteAllocation
 		var value float64
-		if err := rows.Scan(&a.FactorID, &value); err != nil {
+		var categoryKey string
+		if err := rows.Scan(&a.FactorID, &value, &categoryKey); err != nil {
 			failDB(w, err)
 			return
 		}
@@ -126,9 +167,44 @@ func GetVotes(w http.ResponseWriter, r *http.Request) {
 		// contract has always been whole numbers.
 		a.VoteValue = int(value)
 		summary.Used += a.VoteValue
+		usedIn[categoryKey] += a.VoteValue
 		summary.Allocations = append(summary.Allocations, a)
 	}
-	summary.Remaining = budget - summary.Used
+	if err := rows.Err(); err != nil {
+		failDB(w, err)
+		return
+	}
+
+	if scope != weights.ScopeCategory {
+		summary.Remaining = budget - summary.Used
+		response.OK(w, summary)
+		return
+	}
+
+	// ONE POOL PER CATEGORY, AND EVERY CATEGORY GETS A ROW — including the
+	// ones nobody has voted in, which are precisely the ones with a full
+	// allowance still to spend. Built from the methodology's categories
+	// rather than from the rows, for the same reason a table's columns come
+	// from config: a pool that is absent reads as "no budget" rather than
+	// "nothing spent yet".
+	m, err := methodology.LoadForWorkshop(r2.Context(), pool, workshopID)
+	if err != nil {
+		failDB(w, err)
+		return
+	}
+	summary.ByCategory = map[string]VotePool{}
+	for _, c := range m.FactorCategories {
+		used := usedIn[c.Key]
+		left := budget - used
+		if left < 0 {
+			// Possible after a facilitator lowers the allowance mid-session.
+			// Reported as none left rather than as a negative, which would
+			// subtract from the workshop total below and understate it.
+			left = 0
+		}
+		summary.ByCategory[c.Key] = VotePool{Budget: budget, Used: used, Remaining: left}
+		summary.Remaining += left
+	}
 	response.OK(w, summary)
 }
 

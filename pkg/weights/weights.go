@@ -30,6 +30,12 @@ const (
 	ConstraintBudget = "budget"
 	// ConstraintSingle is one value per object, with no pool.
 	ConstraintSingle = "single"
+
+	// ScopeWorkshop counts a budget across the whole workshop — one pool.
+	ScopeWorkshop = "workshop"
+	// ScopeCategory counts it per factor category: five votes per quadrant,
+	// and spending them all in one panel is not possible.
+	ScopeCategory = "category"
 )
 
 // Definition is one weight a methodology declares.
@@ -48,6 +54,21 @@ type Definition struct {
 
 	ConstraintType  string   `json:"constraint_type"`
 	ConstraintTotal *float64 `json:"constraint_total,omitempty"`
+	// ConstraintScope says what a budget is counted over: ScopeWorkshop is one
+	// pool for the whole workshop, ScopeCategory one pool per factor category
+	// — "five votes per quadrant" (UAT b.vii).
+	//
+	// IT IS CONFIG, NOT A RULE IN GO. SWOT-TOWS votes per category and PESTLE
+	// keeps one pool for its six, and both are right for their own
+	// methodology. Meaningless for a `single` weight, which has no pool.
+	ConstraintScope string `json:"constraint_scope"`
+	// BudgetIsOverridden reports that ConstraintTotal came from this
+	// workshop's own setting rather than from the methodology.
+	//
+	// Carried so a screen can say WHOSE number it is showing. A facilitator
+	// who set 3 and sees 3 learns nothing; one who set 3, sees 5 and is not
+	// told it is the methodology's default has no way to tell the save failed.
+	BudgetIsOverridden bool `json:"budget_is_overridden"`
 
 	PerParticipant bool     `json:"per_participant"`
 	Aggregate      string   `json:"aggregate"`
@@ -135,17 +156,52 @@ func (d *Definition) CheckBudget(ctx context.Context, pool *pgxpool.Pool,
 		return fmt.Sprintf("%s has no budget configured for this methodology.", d.Name), nil
 	}
 
+	// WHAT THE POOL IS COUNTED OVER (UAT b.vii). A workshop-scoped budget sums
+	// everything this person has spent anywhere; a category-scoped one sums
+	// only what they have spent in the SAME category as the object they are
+	// weighting, which is what "five votes per quadrant" means.
+	//
+	// The join is on `factors`, so category scope is only meaningful for a
+	// weight that applies to factors — a synthesis has no category of its own
+	// (its category is DERIVED from the notes it cites, and a theme may span
+	// several). A methodology that declared `category` scope on a synthesis
+	// weight would get the workshop-wide count, which is the safe direction:
+	// it constrains more, never less, and is reported below rather than
+	// silently ignored.
 	var usedElsewhere float64
-	err := pool.QueryRow(ctx, `
-		select coalesce(sum(value), 0) from public.weights
-		where workshop_id = $1 and weight_key = $2 and user_id = $3 and object_id <> $4`,
-		workshopID, d.Key, userID, objectID).Scan(&usedElsewhere)
+	var err error
+	if d.ConstraintScope == ScopeCategory && d.AppliesTo == "factor" {
+		err = pool.QueryRow(ctx, `
+			select coalesce(sum(wt.value), 0)
+			from public.weights wt
+			join public.factors f on f.id = wt.object_id
+			where wt.workshop_id = $1 and wt.weight_key = $2 and wt.user_id = $3
+			  and wt.object_id <> $4
+			  and f.factor_category_id = (
+			        select factor_category_id from public.factors where id = $4)`,
+			workshopID, d.Key, userID, objectID).Scan(&usedElsewhere)
+	} else {
+		err = pool.QueryRow(ctx, `
+			select coalesce(sum(value), 0) from public.weights
+			where workshop_id = $1 and weight_key = $2 and user_id = $3 and object_id <> $4`,
+			workshopID, d.Key, userID, objectID).Scan(&usedElsewhere)
+	}
 	if err != nil {
 		return "", err
 	}
 	if usedElsewhere+value > *d.ConstraintTotal {
-		return fmt.Sprintf("That would exceed your %s budget for this workshop.",
-			strings.ToLower(d.Name)), nil
+		// THE REFUSAL SAYS WHICH POOL IS FULL. "Your budget for this workshop"
+		// is actively misleading once the pool is per category — somebody with
+		// fifteen votes left across the other three panels would read it as
+		// having none at all, and go looking for the ones they had already
+		// spent.
+		where := "for this workshop"
+		if d.ConstraintScope == ScopeCategory && d.AppliesTo == "factor" {
+			where = "in this category"
+		}
+		return fmt.Sprintf("That would exceed your %s budget %s — %s of %s used.",
+			strings.ToLower(d.Name), where,
+			formatNumber(usedElsewhere), formatNumber(*d.ConstraintTotal)), nil
 	}
 	return "", nil
 }
@@ -160,7 +216,7 @@ func Load(ctx context.Context, pool *pgxpool.Pool, methodologyID string) ([]Defi
 	rows, err := pool.Query(ctx, `
 		select id::text, key, name, applies_to,
 		       scale_min, scale_max, scale_step, scale_labels,
-		       constraint_type, constraint_total,
+		       constraint_type, constraint_total, constraint_scope,
 		       per_participant, aggregate, allowed_roles,
 		       coalesce(guidance_text, ''), sort_order
 		from public.methodology_weights
@@ -176,7 +232,7 @@ func Load(ctx context.Context, pool *pgxpool.Pool, methodologyID string) ([]Defi
 		var labelsRaw []byte
 		if err := rows.Scan(&d.ID, &d.Key, &d.Name, &d.AppliesTo,
 			&d.ScaleMin, &d.ScaleMax, &d.ScaleStep, &labelsRaw,
-			&d.ConstraintType, &d.ConstraintTotal,
+			&d.ConstraintType, &d.ConstraintTotal, &d.ConstraintScope,
 			&d.PerParticipant, &d.Aggregate, &d.AllowedRoles,
 			&d.GuidanceText, &d.SortOrder); err != nil {
 			return nil, err
@@ -241,6 +297,60 @@ type Aggregate struct {
 type Participation struct {
 	Contributors int     `json:"contributors"`
 	Allocated    float64 `json:"allocated"`
+}
+
+// LoadSpentByCategory reports what ONE person has allocated, per weight and
+// per factor category — the numbers behind "3 of 5 left in this panel".
+//
+// RETURNED BY THE SERVER RATHER THAN DERIVED BY THE CLIENT, although the
+// capture board holds both halves and could work it out: it has every note
+// with its category and every value the caller has set. The client's figure is
+// advisory and Go's is the enforcement, so two derivations of one rule means
+// the board eventually offers a vote the server refuses — a control that looks
+// live and is not, which is the defect shape this project keeps removing.
+//
+// Only CATEGORY-SCOPED BUDGETS are counted. A workshop-scoped one is already
+// answered by `Spent`, and returning it twice in different shapes would invite
+// a screen to show whichever it reached for first.
+func LoadSpentByCategory(ctx context.Context, pool *pgxpool.Pool, workshopID, userID string,
+	defs []Definition) (map[string]map[string]float64, error) {
+
+	out := map[string]map[string]float64{}
+	keys := []string{}
+	for i := range defs {
+		if defs[i].ConstraintType == ConstraintBudget &&
+			defs[i].ConstraintScope == ScopeCategory && defs[i].AppliesTo == "factor" {
+			keys = append(keys, defs[i].Key)
+			// Declared before any row is read, so a weight nobody has spent
+			// comes back as an empty map rather than absent — the client then
+			// reads a missing category as zero rather than as "no budget".
+			out[defs[i].Key] = map[string]float64{}
+		}
+	}
+	if len(keys) == 0 {
+		return out, nil
+	}
+
+	rows, err := pool.Query(ctx, `
+		select wt.weight_key, mfc.key, coalesce(sum(wt.value), 0)::float8
+		from public.weights wt
+		join public.factors f on f.id = wt.object_id
+		join public.methodology_factor_categories mfc on mfc.id = f.factor_category_id
+		where wt.workshop_id = $1 and wt.user_id = $2 and wt.weight_key = any($3)
+		group by wt.weight_key, mfc.key`, workshopID, userID, keys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var weightKey, categoryKey string
+		var spent float64
+		if err := rows.Scan(&weightKey, &categoryKey, &spent); err != nil {
+			return nil, err
+		}
+		out[weightKey][categoryKey] = spent
+	}
+	return out, rows.Err()
 }
 
 // LoadParticipation reports, per weight key, how many distinct people have

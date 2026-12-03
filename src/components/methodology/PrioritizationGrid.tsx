@@ -139,6 +139,8 @@ export function PrioritizationGrid({
           key={d.key}
           definition={d}
           used={spent[d.key] ?? 0}
+          spentByCategory={weightsQuery.data?.spent_by_category?.[d.key] ?? {}}
+          categories={methodology.factor_categories}
           methodologyName={methodology.name}
           canSet={allowed.has(d.key)}
         />
@@ -201,23 +203,47 @@ export function PrioritizationGrid({
 function BudgetPanel({
   definition,
   used,
+  spentByCategory,
+  categories,
   methodologyName,
   canSet,
 }: {
   definition: WeightDefinition;
   used: number;
+  /** Per-category spend, for a budget counted per category (UAT b.vii). */
+  spentByCategory: Record<string, number>;
+  categories: { key: string; name: string }[];
   methodologyName: string;
   canSet: boolean;
 }) {
   const budget = definition.constraint_total ?? 0;
-  const remaining = budget - used;
+  const perCategory = definition.constraint_scope === "category";
+
+  //  IS ONLY RIGHT FOR ONE POOL. With five per panel across
+  // four panels, somebody who has spent five has fifteen left, and the
+  // subtraction would say they had finished — a number that reads as a
+  // fact and is wrong by a factor of four. Each pool is counted separately
+  // and what is left is their sum.
+  const pools = perCategory
+    ? categories.map((c) => ({
+        name: c.name,
+        used: spentByCategory[c.key] ?? 0,
+        remaining: Math.max(0, budget - (spentByCategory[c.key] ?? 0)),
+      }))
+    : [];
+  const remaining = perCategory
+    ? pools.reduce((n, p) => n + p.remaining, 0)
+    : budget - used;
+  const allowance = perCategory ? budget * categories.length : budget;
 
   return (
     <section className="console-panel" data-build="live">
       <PanelHeading
         build="live"
         title={`Your ${definition.name.toLowerCase()}`}
-        hint={`${used} of ${budget} allocated`}
+        hint={perCategory
+          ? `${used} of ${allowance} allocated · ${budget} per panel`
+          : `${used} of ${budget} allocated`}
       />
       <div className="p-4">
         <div className="flex items-baseline gap-2">
@@ -236,7 +262,7 @@ function BudgetPanel({
         <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-elevated">
           <div
             className="h-full bg-foreground/60 transition-all"
-            style={{ width: budget > 0 ? `${Math.min(100, (used / budget) * 100)}%` : "0%" }}
+            style={{ width: allowance > 0 ? `${Math.min(100, (used / allowance) * 100)}%` : "0%" }}
           />
         </div>
         <p className="mt-2 text-xs text-muted-foreground">

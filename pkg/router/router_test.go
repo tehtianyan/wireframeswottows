@@ -44,6 +44,13 @@ func TestRoutePrecedence(t *testing.T) {
 		// insight worked, which is exactly the kind of half-broken routing
 		// this test exists to catch.
 		{"GET", "/api/v1/workshops/abc/weights", "/api/v1/workshops/{id}/weights"},
+		// The per-workshop allowance a facilitator sets mid-session (UAT b.vii).
+		// "weights" is a literal at the depth {kind} also occupies, and this
+		// pattern is three segments longer than the object weights route below —
+		// so it is here to prove chi tells them apart rather than matching
+		// /{id}/{kind}/{objectId}/weights with kind="weights".
+		{"PUT", "/api/v1/workshops/abc/weights/vote/budget",
+			"/api/v1/workshops/{id}/weights/{weightKey}/budget"},
 		{"PUT", "/api/v1/workshops/abc/factors/f1/weights/likelihood",
 			"/api/v1/workshops/{id}/factors/{factorId}/weights/{weightKey}"},
 		{"PUT", "/api/v1/workshops/abc/syntheses/s1/weights/intensity",

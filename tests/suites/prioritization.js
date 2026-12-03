@@ -59,15 +59,35 @@ runSuite("prioritization", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS })
     const narrow = await mk("strength", "backed by one person only");
     const ignored = await mk("weakness", "nobody allocated to this");
 
-    for (const [who, id, v] of [
-      [F, broad, 4],
-      [P, broad, 3],
-      [A, broad, 3],
-      [P, narrow, 9],
-    ]) {
+    // THE ALLOWANCE DECIDES THE SPREAD, not the other way round. `broad`
+    // and `narrow` are both strengths, so with a category-scoped budget each
+    // person has one pool to spend across the two — which is exactly the
+    // situation the lopsided shape has to be built inside.
+    const BUDGET = (await P("GET", `/workshops/${WS}/votes`)).data?.budget ?? 0;
+    if (!BUDGET) throw new Error("no vote budget configured for this methodology");
+    const SOME = Math.max(1, Math.floor(BUDGET / 2));
+
+    // broad: three people, a little each. narrow: ONE person, nearly as much
+    // in total. The totals end up adjacent and the contributor counts do not,
+    // which is the only arrangement that tests the claim.
+    const plan = [
+      [F, broad, SOME],
+      [P, broad, SOME],
+      [A, broad, 1],
+      [A, narrow, BUDGET - 1],
+    ];
+    for (const [who, id, v] of plan) {
       const res = await who("PUT", `/workshops/${WS}/factors/${id}/vote`, { value: v });
       if (!res.success) throw new Error(`vote failed: ${res.error?.message}`);
     }
+    const BROAD_TOTAL = SOME * 2 + 1;
+    const NARROW_TOTAL = BUDGET - 1;
+    // The arrangement is only worth asserting against if it really is the
+    // awkward one. Stated out loud so a future allowance that flattened it
+    // fails here rather than quietly weakening every check below.
+    r.ok(Math.abs(BROAD_TOTAL - NARROW_TOTAL) <= 2 && BROAD_TOTAL > 0,
+      "the spread is the awkward one: two near-equal totals from very different numbers of people",
+      `${BROAD_TOTAL} from 3 vs ${NARROW_TOTAL} from 1`);
 
     // ---- the aggregate the leaderboard reads ----
     r.section("the group's totals are available, with who is behind them");
@@ -80,11 +100,13 @@ runSuite("prioritization", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS })
       weights.totals.filter((t) => t.weight_key === vote.key).map((t) => [t.object_id, t]),
     );
 
-    r.ok(agg[broad]?.value === 10, "the widely-backed factor totals 10", agg[broad]?.value);
+    r.ok(agg[broad]?.value === BROAD_TOTAL,
+      `the widely-backed factor totals ${BROAD_TOTAL}`, agg[broad]?.value);
     r.ok(agg[broad]?.voters === 3, "and reports THREE contributors", agg[broad]?.voters);
-    r.ok(agg[narrow]?.value === 9, "the narrowly-backed factor totals 9", agg[narrow]?.value);
+    r.ok(agg[narrow]?.value === NARROW_TOTAL,
+      `the narrowly-backed factor totals ${NARROW_TOTAL}`, agg[narrow]?.value);
     r.ok(agg[narrow]?.voters === 1,
-      "and reports ONE — the whole point: 9 from one person is not 10 from three, and a total alone cannot say so",
+      `and reports ONE — the whole point: ${NARROW_TOTAL} from one person is not ${BROAD_TOTAL} from three, and a total alone cannot say so`,
       agg[narrow]?.voters);
     r.ok(agg[ignored] === undefined, "the ignored factor has no aggregate at all");
 
@@ -94,9 +116,10 @@ runSuite("prioritization", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS })
     const part = weights.participation?.[vote.key];
     r.ok(Boolean(part), "the endpoint reports group participation for the weight", JSON.stringify(part));
     r.ok(part.contributors === 3,
-      "three DISTINCT people have allocated — the participant voted on two factors and must still count once",
+      "three DISTINCT people have allocated — the analyst voted on two factors and must still count once",
       part.contributors);
-    r.ok(part.allocated === 19, "and 19 has been allocated in total", part.allocated);
+    r.ok(part.allocated === BROAD_TOTAL + NARROW_TOTAL,
+      `and ${BROAD_TOTAL + NARROW_TOTAL} has been allocated in total`, part.allocated);
 
     // A weight nobody has touched must still be reported, so a leaderboard
     // shows "0 people have allocated" rather than rendering nothing.
@@ -164,7 +187,7 @@ runSuite("prioritization", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS })
       items[0].title);
 
     const cell = items[0].weights?.[vote.key];
-    r.ok(cell?.value === 10, "the row carries the aggregated figure", cell?.value);
+    r.ok(cell?.value === BROAD_TOTAL, "the row carries the aggregated figure", cell?.value);
     r.ok(cell?.voters === 3,
       "and how many people are behind it — a report that prints only a total invites one enthusiast to be read as the group",
       cell?.voters);

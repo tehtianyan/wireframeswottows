@@ -137,6 +137,17 @@ export interface WeightDefinition {
   scale_labels?: string[];
   constraint_type: "budget" | "single";
   constraint_total?: number;
+  /**
+   * What a budget is counted over: one pool for the workshop, or one per
+   * factor category — "five votes per quadrant" (UAT b.vii).
+   *
+   * CONFIG, not a rule in the client. SWOT-TOWS votes per category and PESTLE
+   * keeps one pool for its six; a screen that assumed either would be wrong
+   * about the other.
+   */
+  constraint_scope: "workshop" | "category";
+  /** True when `constraint_total` is this workshop's own, not the methodology's. */
+  budget_is_overridden: boolean;
   per_participant: boolean;
   aggregate: "sum" | "mean" | "latest" | "min" | "max";
   allowed_roles: WorkshopRole[];
@@ -176,6 +187,17 @@ export interface WeightsResponse {
   totals: WeightAggregate[];
   /** Used budget per budget-constrained weight key. */
   spent: Record<string, number>;
+  /**
+   * The same figure split per factor category, for a budget counted per
+   * category. Present only for those weights — a workshop-scoped budget is
+   * fully answered by `spent`.
+   *
+   * SENT BY THE SERVER rather than derived here, although the capture board
+   * holds both halves and could work it out. The client's figure is advisory
+   * and Go's is the enforcement, so two derivations of one rule means the
+   * board eventually offers a vote the server refuses.
+   */
+  spent_by_category: Record<string, Record<string, number>>;
   /**
    * Per weight key, how many people have allocated and how much. This is the
    * denominator a per-object voter count needs: "3 backers" means one thing
@@ -1653,6 +1675,15 @@ export const workshopsApi = {
    * the health score, the executive dashboard and §8.30's gate on completing
    * the workshop.
    */
+  /**
+   * The per-workshop allowance a facilitator sets mid-session. `null` puts
+   * the methodology's own number back rather than removing the budget.
+   */
+  setWeightBudget: (id: string, weightKey: string, total: number | null) =>
+    apiPut<{ weight_key: string; constraint_total: number | null; overridden: boolean; already_over?: number }>(
+      `/workshops/${id}/weights/${weightKey}/budget`,
+      { constraint_total: total },
+    ),
   setStageComplete: (id: string, stageKey: string, complete: boolean) =>
     apiPut<{ id: string; stage_key: string; status: string }>(
       `/workshops/${id}/stages/${stageKey}/complete`,

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronUp, GripVertical, Loader2, Trash2 } from "lucide-react";
+import {
+  Check, ChevronDown, ChevronUp, GripVertical, Loader2, ThumbsDown, ThumbsUp, Trash2,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
 import { MAX_FACTOR_TITLE, MIN_NOTE_LINES } from "@/lib/limits";
 import { FactorStatePill } from "./FactorCard";
@@ -48,6 +50,21 @@ export interface NoteScore {
   label?: string;
   /** False for a single agreed rating, where "1 voter" would mislead. */
   perParticipant: boolean;
+}
+
+/**
+ * The caller's own stake in a note, and whether they may change it (UAT
+ * b.vii). Absent means no budgeted weight applies, and no control is drawn.
+ */
+export interface NoteVote {
+  /** What THIS person has put on THIS note. */
+  mine: number;
+  /** What they have left in this note's pool. */
+  remaining: number;
+  /** A write is in flight for this note. */
+  busy: boolean;
+  /** Sets this person's allocation to an absolute value, never a delta. */
+  onChange: (next: number) => void;
 }
 
 /**
@@ -127,6 +144,7 @@ export function StickyNote({
   canEdit,
   canMove,
   score,
+  vote,
   themed,
   selected,
   selectable,
@@ -147,6 +165,8 @@ export function StickyNote({
   canMove: boolean;
   /** The group's prioritization figure, when there is one to show. */
   score?: NoteScore | null;
+  /** The caller's own vote on this note, when a budgeted weight applies. */
+  vote?: NoteVote | null;
   /** True when this note already belongs to a theme. */
   themed?: boolean;
   /** Picked out for a bulk action. */
@@ -490,6 +510,7 @@ export function StickyNote({
                 "which states are worth a badge" lives in FactorCard. */}
             <FactorStatePill state={factor.state} compact />
             {score && <ScorePill score={score} tint={tint} />}
+            {vote && <VoteControl vote={vote} />}
             {isSaving && <Loader2 className="size-3 animate-spin text-muted-foreground" />}
             {/* THE EXPAND CONTROL LIVES IN THE FOOTER, not under the text,
                 and that placement is load-bearing rather than cosmetic. As
@@ -591,6 +612,69 @@ function InsertLine({ tint, where }: { tint: string; where: "before" | "after" }
  * `perParticipant` is false for a single agreed rating, where "1 voter" would
  * mislead in the other direction — so the count is simply omitted there.
  */
+/**
+ * Thumbs up and down on a note (UAT b.vii).
+ *
+ * THUMBS DOWN TAKES BACK ONE OF YOUR OWN VOTES. It is not a negative vote:
+ * the floor is zero, so a note cannot go below nothing and nobody can vote
+ * another person's enthusiasm away. Three votes on one note is how you say you
+ * feel strongly, and the down arrow is how you change your mind — which is the
+ * budget mechanism that was always there, with icons that say what it does.
+ *
+ * ABSOLUTE, NOT A DELTA. `onChange` sends the caller's total for this note,
+ * because the endpoint is idempotent by design: a double-tapped thumb on a
+ * tablet being passed round a table must not spend twice.
+ *
+ * NOTHING IS BLOCKED BY RUNNING OUT, in the sense that matters: the up arrow
+ * is disabled when the pool is empty, but no screen refuses to let the room
+ * move on, nothing auto-spreads unspent votes, and nobody is held up waiting
+ * for a participant who has stepped out. The count is shown; it is not a gate.
+ */
+function VoteControl({ vote }: { vote: NoteVote }) {
+  const canSpend = vote.remaining > 0;
+  return (
+    <span className="inline-flex shrink-0 items-center gap-0.5">
+      <button
+        type="button"
+        // A note nobody has voted on has nothing to take back, so the down
+        // arrow is inert rather than absent — a control that appears and
+        // disappears as the number crosses zero is harder to hit than one
+        // that is simply dim.
+        disabled={vote.mine <= 0 || vote.busy}
+        onClick={() => vote.onChange(vote.mine - 1)}
+        title={vote.mine > 0
+          ? `Take back one of your ${vote.mine}`
+          : "You have not voted on this note"}
+        aria-label="Take back a vote"
+        className="rounded-sm p-0.5 text-muted-foreground transition-colors hover:text-foreground disabled:opacity-30 disabled:hover:text-muted-foreground"
+      >
+        <ThumbsDown className="size-3" />
+      </button>
+      {/* YOUR OWN NUMBER, BESIDE THE GROUP'S. The score pill is what the room
+          has said; this is what YOU said, and on a wall where three votes from
+          one person looks identical to one each from three, the two have to be
+          distinguishable. Drawn only once you have spent something. */}
+      {vote.mine > 0 && (
+        <span className="font-mono text-[10px] font-semibold tabular-nums" title="Your votes on this note">
+          {vote.mine}
+        </span>
+      )}
+      <button
+        type="button"
+        disabled={!canSpend || vote.busy}
+        onClick={() => vote.onChange(vote.mine + 1)}
+        title={canSpend
+          ? `Add a vote — ${vote.remaining} left in this panel`
+          : "You have spent all your votes in this panel"}
+        aria-label="Add a vote"
+        className="rounded-sm p-0.5 text-muted-foreground transition-colors hover:text-foreground disabled:opacity-30 disabled:hover:text-muted-foreground"
+      >
+        <ThumbsUp className="size-3" />
+      </button>
+    </span>
+  );
+}
+
 function ScorePill({ score, tint }: { score: NoteScore; tint: string }) {
   const showVoters = score.perParticipant && score.voters > 0;
   const denominator = score.contributors || score.voters;
