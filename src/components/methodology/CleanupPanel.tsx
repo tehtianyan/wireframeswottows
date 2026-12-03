@@ -381,7 +381,7 @@ function SkippedList({ skipped }: { skipped: CleanupRun["skipped"] }) {
         ))}
       </ul>
       <p className="mt-1.5 text-[11px] leading-snug text-muted-foreground">
-        These are yours to decide on in the Review Board.
+        These are yours to sort out on the board — the assistant left them alone.
       </p>
     </div>
   );

@@ -537,24 +537,19 @@ runSuite("delivery", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
     // room agreed, were precisely the ones that could not be. The board went
     // on offering "Add owner, dates, effort, value" and the write was refused.
     //
-    // The freeze is right for CONTENT and wrong for delivery: who does an
-    // agreed action, and by when, is decided after the decision to do it.
-    // Hence a route of its own, like moving a card between columns.
+    // THE FREEZE WENT WITH APPROVAL (UAT a.iv, 2026-12-03) AND THE SPLIT
+    // STAYED. The original justification is gone — there is no approved state
+    // left to freeze — so what this section now pins is the reason underneath
+    // it: planning the work and rewriting what the work IS are different
+    // acts, they carry separate audit rows, and the plan route must not
+    // become a way to edit content.
     const approved = await F("POST", `/workshops/${WS}/${recRoute}`, {
-      title: `${PREFIX} an approved action`,
+      title: `${PREFIX} an agreed action`,
       parent_id: board2.items[0].group_id,
       fields: { priority: "high" },
       evidence: {},
     });
     if (approved.success) made.recommendations.push(approved.data.id);
-    await F("POST", `/workshops/${WS}/${recRoute}/${approved.data.id}/review`, { action: "approve" });
-
-    const frozenEdit = await F("PATCH", `/workshops/${WS}/${recRoute}/${approved.data.id}`, {
-      title: "renamed after approval",
-    });
-    r.ok(!frozenEdit.success,
-      "an approved action's CONTENT is still frozen — the governance rule is intact",
-      frozenEdit.error?.message);
 
     const planApproved = await F("PUT",
       `/workshops/${WS}/delivery/${approved.data.id}/plan?stage_key=${reportStage.key}`, {
@@ -576,7 +571,7 @@ runSuite("delivery", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
 
     const stillNamed = (await F("GET", `/workshops/${WS}/${recRoute}`)).data
       ?.find((o) => o.id === approved.data.id);
-    r.ok(stillNamed?.title === `${PREFIX} an approved action`,
+    r.ok(stillNamed?.title === `${PREFIX} an agreed action`,
       "...the title really is unchanged", stillNamed?.title);
 
     // ---- and it all travels to Jira ----
@@ -701,8 +696,16 @@ runSuite("delivery", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
       "a card carries its rank AND how many people rated it");
     r.ok(/contributors/.test(body),
       "with the denominator that count needs, in the title");
-    r.ok(/object_state !== "approved"/.test(body),
-      "and says so when the work has not been approved");
+    // THE "NOT YET APPROVED" CHIP IS ASSERTED ABSENT, not present.
+    //
+    // It drew whenever the action was not `approved`, which was a real
+    // distinction then. With approval removed every action rests at
+    // `submitted`, so it would have put a warning-coloured badge on every
+    // card on the board — the same defect as "not yet approved" on every row
+    // of the Jira export, and as "not yet rated" over work the room had
+    // rated. Inverted rather than deleted, so re-introducing it goes red.
+    r.ok(!/object_state/.test(body),
+      "and no governance badge, which would now be on every card and say nothing");
 
     // The export button is config-gated, not always present.
     r.ok(/exports\.includes\("jira"\)/.test(body),

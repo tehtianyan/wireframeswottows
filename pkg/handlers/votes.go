@@ -24,6 +24,7 @@ import (
 	"swot-tows/pkg/authz"
 	"swot-tows/pkg/httpctx"
 	"swot-tows/pkg/methodology"
+	"swot-tows/pkg/objects"
 	"swot-tows/pkg/response"
 	"swot-tows/pkg/weights"
 )
@@ -182,8 +183,13 @@ func SetVote(w http.ResponseWriter, r *http.Request) {
 		failDB(w, err)
 		return
 	}
-	if factorState == "rejected" {
-		response.Fail(w, response.CodeInvalidStateTransition, "Rejected factors cannot be voted on.")
+	// Withdrawn notes cannot be voted on. This was `rejected` until approval
+	// was removed; the rule is unchanged in substance — a note the room has
+	// taken off the wall must not keep collecting votes, because the total is
+	// read as the group's priority and would count something nobody can see.
+	if factorState == objects.StateArchived {
+		response.Fail(w, response.CodeInvalidStateTransition,
+			"This note has been withdrawn, so it cannot be voted on.")
 		return
 	}
 

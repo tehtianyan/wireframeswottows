@@ -414,40 +414,73 @@ runSuite("visual-board", async ({ results: r }) => {
         // written — but everything up to the write is exercised, including
         // handleDrop's refusal path, which a source-level check can only
         // claim.
-        // THE TARGET HAS TO BE ON SCREEN, and asked for AT THIS MOMENT. A
-        // panel scrolls internally and production's board has ninety notes in
-        // one category, so the first same-category note in the collected list
-        // sits far outside the visible area — its box is a real rectangle in
-        // page coordinates and pressing it lands on nothing. Found by running
-        // this against production, where dev's fourteen notes all fit.
-        const src = await aim(page, themedTile.id);
-        const dropOnto = await page.evaluate(
+        // BOTH ENDS HAVE TO BE REACHABLE, AND "ON SCREEN" IS NOT THE SAME
+        // THING. This asked only whether the target's rectangle was inside
+        // the window — and a panel scrolls INTERNALLY with its composer
+        // pinned to the foot, so a note can have a viewport rectangle while
+        // sitting underneath the "Add a note…" form. Pressing those
+        // coordinates landed on the form, the hit test found no note, the
+        // drag reported "nowhere", and this check called a working gesture
+        // broken. Confirmed by driving it by hand: with the destination
+        // genuinely hittable the ghost says "Out of this theme, into a new
+        // one with that note" and the prompt opens.
+        //
+        // So it confirms the point with elementFromPoint, exactly as aim()
+        // does, and tries PAIRS — scrolling to one end can hide the other,
+        // so there is no single scroll position to collect both from.
+        const pair = await page.evaluate(
           ({ category, sourceId }) => {
             const inView = (b) =>
-              b.top >= 0 &&
-              b.left >= 0 &&
-              b.bottom <= window.innerHeight &&
-              b.right <= window.innerWidth;
-            for (const el of document.querySelectorAll("[data-note-id]")) {
-              if (el.dataset.noteId === sourceId) continue;
-              if (el.dataset.noteThemed === "true") continue;
-              if (el.dataset.noteCategory !== category) continue;
-              if (getComputedStyle(el).cursor !== "grab") continue;
+              b.top >= 0 && b.left >= 0 &&
+              b.bottom <= window.innerHeight && b.right <= window.innerWidth;
+            const reachable = (el) => {
               const b = el.getBoundingClientRect();
-              if (!inView(b)) continue;
-              return { id: el.dataset.noteId, x: b.x, y: b.y, width: b.width, height: b.height };
+              if (!inView(b)) return false;
+              const top = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2);
+              return Boolean(top && top.closest(`[data-note-id="${el.dataset.noteId}"]`));
+            };
+            const all = [...document.querySelectorAll("[data-note-id]")];
+            const src = all.find((el) => el.dataset.noteId === sourceId);
+            if (!src) return { why: "the themed note is no longer in the DOM" };
+            const tried = [];
+            for (const dst of all) {
+              if (dst.dataset.noteId === sourceId) continue;
+              if (dst.dataset.noteThemed === "true") continue;
+              if (dst.dataset.noteCategory !== category) continue;
+              if (getComputedStyle(dst).cursor !== "grab") continue;
+              // `behavior: "instant"` for the reason aim() documents: smooth
+              // scrolling means the rectangle is read mid-flight.
+              dst.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+              if (!reachable(dst) || !reachable(src)) {
+                tried.push(`${dst.dataset.noteId.slice(0, 8)}`
+                  + ` (src ${reachable(src) ? "ok" : "hidden"},`
+                  + ` dst ${reachable(dst) ? "ok" : "hidden"})`);
+                continue;
+              }
+              const ra = src.getBoundingClientRect();
+              const rb = dst.getBoundingClientRect();
+              return {
+                src: { x: ra.x + ra.width / 2, y: ra.y + ra.height / 2 },
+                dst: { id: dst.dataset.noteId, x: rb.x + rb.width / 2, y: rb.y + rb.height / 2 },
+              };
             }
-            return null;
+            return { why: tried.length
+              ? `no pair where both ends are reachable; tried ${tried.join("; ")}`
+              : "no loose movable note in the same category at all" };
           },
           { category: themedTile.category, sourceId: themedTile.id },
         );
-        if (!dropOnto || !src) {
-          r.skip("no loose movable note visible in the same category to drop onto");
+        if (pair.why) {
+          // SKIPPED, NOT FAILED. Not being able to press the thing is a
+          // different answer from pressing it and nothing happening, and a
+          // check that confuses them reports the second when it means the
+          // first — which is how this one spent a release calling a working
+          // gesture dead.
+          r.skip(`the regroup drop could not be aimed, so it is untested here rather than failed: ${pair.why}`);
         } else {
-          const dst = dropOnto;
-          await page.mouse.move(src.x, src.y);
+          await page.mouse.move(pair.src.x, pair.src.y);
           await page.mouse.down();
-          await page.mouse.move(dst.x + dst.width / 2, dst.y + dst.height / 2, { steps: 10 });
+          await page.mouse.move(pair.dst.x, pair.dst.y, { steps: 10 });
           // What the board thought the drop would do, read BEFORE releasing.
           // Without this a failure says only "nothing happened", which is the
           // one thing that is never the useful part of the answer.

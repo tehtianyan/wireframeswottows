@@ -32,10 +32,10 @@ func sampleBoard() *DeliveryBoard {
 		},
 		Items: []DeliveryItem{
 			{ID: "a1", Title: "Build AI messaging", Description: "All competitors claim the same things.",
-				State: "in_progress", ObjectState: "approved", GroupID: &sales,
+				State: "in_progress", GroupID: &sales,
 				GroupTitle: "Invest in partners", TypeKey: "so",
 				TypeName: "Strengths x Opportunities", Rank: 0, Priority: "critical"},
-			{ID: "a2", Title: "Refresh the FSI pitch", State: "todo", ObjectState: "submitted",
+			{ID: "a2", Title: "Refresh the FSI pitch", State: "todo",
 				GroupID: &brand, GroupTitle: "Invest in partners", TypeKey: "wo",
 				TypeName: "Weaknesses x Opportunities", Rank: 1, Priority: ""},
 		},
@@ -128,7 +128,7 @@ func TestJiraCSVEpicNamesAreUniqueEvenWithinOneQuadrant(t *testing.T) {
 	for i, id := range ids {
 		gid := id
 		board.Items = append(board.Items, DeliveryItem{
-			ID: "a" + gid, Title: "Action " + gid, State: "todo", ObjectState: "approved",
+			ID: "a" + gid, Title: "Action " + gid, State: "todo",
 			GroupID: &gid, GroupTitle: "Invest in partners", TypeKey: "so", Rank: i, Priority: "medium",
 		})
 	}
@@ -283,10 +283,17 @@ func TestJiraCSVDescriptionCarriesProvenance(t *testing.T) {
 			t.Fatalf("the export does not say %q:\n%s", want, body)
 		}
 	}
-	// An action nobody has approved says so, so a reader in Jira is not
-	// handed unagreed work as if the room had signed it off.
-	if !strings.Contains(body, "not yet approved") {
-		t.Fatalf("an unapproved action was exported without saying so:\n%s", body)
+	// AND IT NO LONGER CAVEATS EVERY ROW. This used to assert the opposite —
+	// that an action nobody had approved said so — which was right while
+	// approval existed. With approval removed every action rests at
+	// `submitted`, so the line would have printed on every row of every
+	// export: a "not yet approved" warning over work the room had agreed,
+	// read by a sponsor months later. The assertion is inverted rather than
+	// deleted, so re-introducing the line turns this red.
+	if strings.Contains(body, "not yet approved") {
+		t.Fatalf("the export caveats an action as unapproved, but approval was "+
+			"removed and every action now rests at submitted — so this would "+
+			"print on every row:\n%s", body)
 	}
 }
 

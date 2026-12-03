@@ -34,6 +34,7 @@ import (
 	"swot-tows/pkg/authz"
 	"swot-tows/pkg/httpctx"
 	"swot-tows/pkg/methodology"
+	"swot-tows/pkg/objects"
 	"swot-tows/pkg/response"
 )
 
@@ -379,9 +380,13 @@ type cleanupGroup struct {
 
 // cleanupCandidates lists what may be tidied: everything still in play.
 //
-// Approved and rejected items are frozen everywhere else in the system and
-// stay frozen here, so they are not even offered — which is also why planning
-// can treat "not in this list" as sufficient grounds to refuse a change.
+// WITHDRAWN items are not offered, which is also why planning can treat "not
+// in this list" as sufficient grounds to refuse a change. Until approval was
+// removed this excluded approved and rejected items too, on the grounds that
+// they were frozen everywhere else; with approval gone, everything the room
+// still stands behind is tidyable, including notes that had been approved.
+// That is the intended consequence, not an oversight — the Review Board was
+// the only thing those notes were being protected for.
 func cleanupCandidates(ctx context.Context, pool *pgxpool.Pool, subject *cleanupSubject,
 	workshopID string) ([]cleanupItem, error) {
 
@@ -410,7 +415,7 @@ func cleanupCandidates(ctx context.Context, pool *pgxpool.Pool, subject *cleanup
 		       exists(select 1 from public.weights wt where wt.object_id = f.id)                as weighted
 		from public.factors f
 		join public.methodology_factor_categories mfc on mfc.id = f.factor_category_id
-		where f.workshop_id = $1 and f.state in ('draft', 'submitted')
+		where f.workshop_id = $1 and ` + objects.SQLVisible("f") + `
 		order by f.created_at
 		limit 300`
 	case "recommendation":
@@ -422,7 +427,7 @@ func cleanupCandidates(ctx context.Context, pool *pgxpool.Pool, subject *cleanup
 		       exists(select 1 from public.actions a where a.recommendation_id = r.id)    as paired,
 		       exists(select 1 from public.weights wt where wt.object_id = r.id)          as weighted
 		from public.recommendations r
-		where r.workshop_id = $1 and r.state in ('draft', 'submitted')
+		where r.workshop_id = $1 and ` + objects.SQLVisible("r") + `
 		order by r.created_at
 		limit 300`
 	default:
@@ -1207,12 +1212,20 @@ func undoOne(ctx context.Context, pool *pgxpool.Pool, m *methodology.Methodology
 		return false, "That change was made to something this version cannot undo.", nil
 	}
 
-	// An approved item's text is text somebody approved. Undoing into it would
-	// change what the approval refers to — the same refusal UpdateFactor
-	// makes, for the same reason.
-	if objectState == "approved" || objectState == "rejected" {
+	// A WITHDRAWN ITEM IS NOT UNDONE INTO, and this is not the approval
+	// refusal that used to stand here.
+	//
+	// That one said "it has since been reviewed" and sent people to the Review
+	// Board, which no longer exists. What remains is narrower and real: an
+	// archived item is one somebody has taken off the wall since the tidy-up
+	// ran, and quietly rewording it would restore text into something nobody
+	// can see — the opposite of what undo is for. The MERGE case is different
+	// and still works: a merge's victim is archived BY the merge, and its undo
+	// is a state change back, which is exactly why the rule is checked against
+	// the row's state at undo time rather than at merge time.
+	if objectState == objects.StateArchived && changeType != "merge" {
 		return false, fmt.Sprintf(
-			"That %s has since been reviewed, so this change can no longer be undone. Edit it through the Review Board instead.",
+			"That %s has since been withdrawn, so this change cannot be undone. Restore it first.",
 			subject.Noun), nil
 	}
 

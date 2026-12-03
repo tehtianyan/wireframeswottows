@@ -108,7 +108,11 @@ function byRank(a: WorkObject, b: WorkObject): number {
   return a.id.localeCompare(b.id);
 }
 
-const LIVE_STATES = new Set(["draft", "submitted", "approved"]);
+// What the room still stands behind. `approved` is gone from the lifecycle
+// (UAT a.iv) and `archived` is what withdrawal means, so this is every state
+// but that one — phrased as a set rather than `!== "archived"` only because
+// the call sites read better for it.
+const LIVE_STATES = new Set(["draft", "submitted"]);
 
 /**
  * The switch between the whole grid and one pairing at a time, and the stepper
@@ -818,7 +822,7 @@ export function TowsMatrix({
               ones under the right {actionsConfig.groupLabel.toLowerCase()} and folds
               near-duplicates away — across every cell at once, so the same work written down
               twice is caught. Changes are applied straight away, listed below, and any of them
-              can be undone. Nothing is approved and nothing is deleted.{" "}
+              can be undone. Nothing is deleted.{" "}
               <strong className="font-medium text-foreground">
                 One the room has already rated is never folded away:
               </strong>{" "}

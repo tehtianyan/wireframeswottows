@@ -16,7 +16,6 @@ package handlers
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -48,19 +47,29 @@ type ActionStanding struct {
 	Owner string `json:"owner"`
 	// Planned is true once any of the delivery detail has been filled in.
 	Planned bool `json:"planned"`
-	// Approved distinguishes agreed work from a proposal nobody has decided.
-	Approved bool `json:"approved"`
-	Group    string `json:"group,omitempty"`
+	// No `approved`. It distinguished agreed work from a proposal nobody had
+	// decided, which was a real distinction while approval existed and is not
+	// one now — every action rests at `submitted`, so the flag would have been
+	// false for all of them and the summary would have reported a room that
+	// had agreed nothing.
+	Group string `json:"group,omitempty"`
 }
 
 // WorkshopStanding is the whole readout.
 type WorkshopStanding struct {
 	Stages []StageStanding `json:"stages"`
-	// AwaitingReview counts submitted items per kind label, so a summary can
-	// say "nine notes and two themes are waiting on you" rather than a total
-	// that hides which queue is blocked.
-	AwaitingReview map[string]int `json:"awaiting_review"`
-	Themes         int            `json:"themes"`
+	// NO `awaiting_review`. It counted submitted items per kind so a summary
+	// could say "nine notes and two themes are waiting on you" — a real queue
+	// while there was a Review Board to clear it. Approval was removed on
+	// 2026-12-03 and `submitted` became the resting state, so the same count
+	// now means "everything in the workshop" and the sentence it produced
+	// would be a standing instruction to review work that needs no reviewing.
+	//
+	// Removing the field is only half of it: `methodology_ai_prompts` asked
+	// the model for `outstanding` using this as its authority for queues, so
+	// 20261203120000 rewrites that prompt. A field dropped from the context
+	// while the prompt still asks for it is how a model starts inventing one.
+	Themes int `json:"themes"`
 	// ThemesByCategory is how the themes are spread — the countable half of
 	// "emerging properties", and the half that is a fact.
 	ThemesByCategory map[string]int   `json:"themes_by_category"`
@@ -85,7 +94,6 @@ func loadWorkshopStanding(ctx context.Context, pool *pgxpool.Pool,
 
 	out := &WorkshopStanding{
 		Stages:           []StageStanding{},
-		AwaitingReview:   map[string]int{},
 		ThemesByCategory: map[string]int{},
 		Actions:          []ActionStanding{},
 		ActionsByState:   map[string]int{},
@@ -132,31 +140,10 @@ func loadWorkshopStanding(ctx context.Context, pool *pgxpool.Pool,
 		})
 	}
 
-	// ---- what is waiting on a decision ----
-	var submittedFactors int
-	if err := pool.QueryRow(ctx,
-		`select count(*) from public.factors where workshop_id = $1 and state = 'submitted'`,
-		workshopID).Scan(&submittedFactors); err != nil {
-		return nil, err
-	}
-	if submittedFactors > 0 {
-		out.AwaitingReview["note"] = submittedFactors
-	}
-	for _, key := range []string{"synthesis", "factor_relationship", "insight", "initiative", "recommendation"} {
-		k, err := objects.ByKey(key)
-		if err != nil {
-			continue
-		}
-		var n int
-		if err := pool.QueryRow(ctx, fmt.Sprintf(
-			`select count(*) from public.%s where workshop_id = $1 and state = 'submitted'`,
-			k.Table), workshopID).Scan(&n); err != nil {
-			return nil, err
-		}
-		if n > 0 {
-			out.AwaitingReview[k.Label] = n
-		}
-	}
+	// The six per-kind "awaiting review" counts used to be gathered here, one
+	// query each. They went with the field above; the stage content counts
+	// loaded by loadStageCounts already say how much is in each stage, which
+	// is what "where we are" actually needs.
 
 	// ---- themes, and how they are spread across the categories ----
 	//
@@ -220,7 +207,7 @@ func loadWorkshopStanding(ctx context.Context, pool *pgxpool.Pool,
 	}
 
 	arows, err := pool.Query(ctx, `
-		select r.title, coalesce(r.delivery_state, ''), r.state,
+		select r.title, coalesce(r.delivery_state, ''),
 		       coalesce(nullif(trim(p.display_name), ''),
 		                nullif(trim(coalesce(p.first_name,'') || ' ' || coalesce(p.last_name,'')), ''),
 		                p.email, r.owner_name, '') as owner,
@@ -231,19 +218,18 @@ func loadWorkshopStanding(ctx context.Context, pool *pgxpool.Pool,
 		from public.recommendations r
 		left join public.profiles p on p.id = r.owner_user_id
 		left join public.initiatives i on i.id = r.initiative_id
-		where r.workshop_id = $1 and r.state not in ('rejected', 'archived')
+		where r.workshop_id = $1 and `+objects.SQLVisible("r")+`
 		order by i.created_at nulls first, r.created_at`, workshopID)
 	if err != nil {
 		return nil, err
 	}
 	for arows.Next() {
 		var a ActionStanding
-		var stored, objState string
-		if err := arows.Scan(&a.Title, &stored, &objState, &a.Owner, &a.Planned, &a.Group); err != nil {
+		var stored string
+		if err := arows.Scan(&a.Title, &stored, &a.Owner, &a.Planned, &a.Group); err != nil {
 			arows.Close()
 			return nil, err
 		}
-		a.Approved = objState == "approved"
 		// RESOLVED, exactly as the board resolves it: a null or stale value
 		// is the first column, not a blank that reads as "nowhere".
 		if len(states) > 0 {
@@ -292,7 +278,6 @@ func fetchWorkshopStanding(ctx context.Context, pool *pgxpool.Pool,
 	}
 	return map[string]interface{}{
 		"stage_progress":     st.Stages,
-		"awaiting_review":    st.AwaitingReview,
 		"themes_by_category": st.ThemesByCategory,
 		"actions":            st.Actions,
 		"actions_by_state":   st.ActionsByState,

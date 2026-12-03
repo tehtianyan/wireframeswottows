@@ -445,12 +445,15 @@ runSuite("board-ui", async ({ results: r }) => {
     !/only note in its theme|Delete the theme on the Synthesis stage/.test(board),
     "...and the old refusal, which sent the facilitator to another screen, is gone",
   );
-  // The one case that IS still refused, and for a different reason: a
-  // reviewed theme is a decision about a named set of notes, so dissolving it
-  // as a side effect of a drag would retract somebody's approval silently.
+  // The one case that IS still refused, and for a different reason. It used
+  // to be a REVIEWED theme — a decision about a named set of notes, which
+  // dissolving as a side effect of a drag would have retracted silently. With
+  // approval removed (UAT a.iv) that reading is gone and a narrower one
+  // remains: a WITHDRAWN theme must not be turned into a deleted one by a
+  // drag, because archiving is reversible and deleting is not.
   r.ok(
-    /has been reviewed, so it cannot be emptied/.test(board),
-    "...but a REVIEWED theme is still refused, and the message says that is why",
+    /has been withdrawn, so it cannot be emptied/.test(board),
+    "...but a WITHDRAWN theme is still refused, and the message says that is why",
   );
 
   // ORDER MATTERS AND IS NOT ARBITRARY: a note joins its new home before it
@@ -581,14 +584,28 @@ runSuite("board-ui", async ({ results: r }) => {
     "...and no bin is drawn where deleting is not the action",
     binAt > 0 ? "guard found" : "no Trash2 in the note at all",
   );
-  // NOR ON A NOTE THE ROOM HAS DECIDED ON (2026-11-14). A facilitator may now
-  // reword an approved note, which made `editable` true for one — and the API
-  // refuses to DELETE an approved factor ("reject it instead so the decision
-  // stays on the record"). Without this the correction fix would have put a
-  // bin on every approved note that could only ever return an error.
+  // NOR ON A NOTE THE API WOULD REFUSE TO DELETE, which is the claim rather
+  // than any particular spelling of it.
+  //
+  // It used to look for `!decided`, because a facilitator could reword an
+  // approved note (making `editable` true) while the API still refused to
+  // delete one. Approval is gone and `editable` now means "not withdrawn",
+  // which is exactly the set the API will delete — so the bin is guarded by
+  // `editable` and no extra test is needed or wanted. Matching `!decided`
+  // again would be asserting a variable that no longer exists.
+  //
+  // The OTHER undeletable case — a note that is part of a theme, which the
+  // API refuses because `synthesis_factors` cascades — needs no guard here
+  // either: a themed note is drawn by ThemeStack, which is passed no
+  // `onDelete` at all. So the check is that the bin is gated on editability
+  // and that nothing hands ThemeStack a delete.
   r.ok(
-    /!decided/.test(binGuard),
-    "...and none on a reviewed note, which the API refuses to delete",
+    /editable/.test(binGuard),
+    "...and the bin is gated on whether the note can be written to at all",
+  );
+  r.ok(
+    !/<StickyNote[^>]*onDelete/.test(board.slice(board.indexOf("function ThemeStack"))),
+    "...and a themed note gets no bin, because the API refuses to delete one that is cited",
   );
   r.ok(
     /fromTheme/.test(board) && /Out of this \$\{label\}/.test(board),

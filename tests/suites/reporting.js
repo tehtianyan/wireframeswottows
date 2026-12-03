@@ -31,40 +31,46 @@ runSuite("reporting", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
     const beforeApproval = await F('GET', `/workshops/${WS}/report-types`);
     r.ok(beforeApproval.success && beforeApproval.data.length === 3,
       'three report types configured for SWOT-TOWS', beforeApproval.data && beforeApproval.data.map(t => t.key).join(','));
-    // §14.12's gate is about THIS suite's unapproved rows, but the gate reads
-    // the whole workshop — so any approved theme, insight and recommendation
-    // already present satisfies it. On a freshly seeded database there are
-    // none and this passed; on a database somebody has actually used it fails,
-    // for a reason that has nothing to do with the code.
+    // §14.12'S GATE COUNTS WHAT THE WORKSHOP HAS, NOT WHAT IT APPROVED.
     //
-    // Establish the precondition instead of assuming it: check the gate only
-    // when the workshop genuinely lacks approved inputs, and say so plainly
-    // when it does not.
+    // It used to require an approved theme, insight and recommendation. With
+    // approval removed (UAT a.iv) nothing can reach that state, so all TEN
+    // report types in all EIGHT methodologies became impossible to generate
+    // — the gate on the product's one remaining gate. The refusal even said
+    // "at least 1 approved theme", naming a state nothing can be in.
+    // 20261203130000 removed the state from every requirement; absent means
+    // "anything not withdrawn".
+    //
+    // THE PRECONDITION IS STILL ESTABLISHED RATHER THAN ASSUMED, because the
+    // gate reads the whole workshop and this suite runs against a database
+    // people have used. That lesson predates approval and outlives it.
     const execType = beforeApproval.data.find(t => t.key === 'executive');
-    const approvedCounts = await c.query(
+    const liveCounts = await c.query(
       `select
-         (select count(*) from public.syntheses      where workshop_id = $1 and state = 'approved')::int as syn,
-         (select count(*) from public.insights       where workshop_id = $1 and state = 'approved')::int as ins,
-         (select count(*) from public.recommendations where workshop_id = $1 and state = 'approved')::int as rec`,
+         (select count(*) from public.syntheses      where workshop_id = $1 and state <> 'archived')::int as syn,
+         (select count(*) from public.insights       where workshop_id = $1 and state <> 'archived')::int as ins,
+         (select count(*) from public.recommendations where workshop_id = $1 and state <> 'archived')::int as rec`,
       [WS]);
-    const { syn: aSyn, ins: aIns, rec: aRec } = approvedCounts.rows[0];
+    const { syn: aSyn, ins: aIns, rec: aRec } = liveCounts.rows[0];
     if (aSyn === 0 || aIns === 0 || aRec === 0) {
       r.ok(execType.can_generate === false,
-        'executive report refused while inputs are unapproved (spec 14.12)',
+        'executive report refused while the workshop is missing an input (spec 14.12)',
         JSON.stringify(execType.missing));
     } else {
       r.ok(execType.can_generate === true,
-        'the workshop already holds approved inputs, so 14.12 is satisfied rather than blocking',
-        `approved: ${aSyn} themes, ${aIns} insights, ${aRec} recommendations`);
+        'the workshop holds a theme, an insight and a recommendation, so 14.12 is satisfied',
+        `${aSyn} themes, ${aIns} insights, ${aRec} recommendations`);
     }
+    // AND NO REQUIREMENT NAMES A STATE, which is the part that made the gate
+    // unreachable. Asserted on what the API reports rather than on the config,
+    // so it covers whatever the running server actually enforces.
+    r.ok((execType.missing ?? []).every((m) => !/approved/i.test(m)),
+      'and nothing it still asks for names a state no object can reach',
+      JSON.stringify(execType.missing));
 
-    // Approve everything.
-    for (const [route, id] of [['syntheses', syn.data.id], ['insights', ins.data.id], ['recommendations', rec.data.id]]) {
-      await F('POST', `/workshops/${WS}/${route}/${id}/review`, { action: 'approve' });
-    }
     const afterApproval = await F('GET', `/workshops/${WS}/report-types`);
     r.ok(afterApproval.data.find(t => t.key === 'executive').can_generate === true,
-      'becomes generatable once inputs are approved');
+      'the executive report is generatable — this suite seeded all three inputs');
     r.section('create and render');
     const created = await F('POST', `/workshops/${WS}/reports`, { report_type: 'executive' });
     r.ok(created.success, 'create an executive report', created.error && created.error.message);
@@ -120,6 +126,26 @@ runSuite("reporting", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
     const after = await F('GET', `/workshops/${WS}/reports/${reportId}`);
     r.ok(after.data.sections[after.data.sections.length - 1].included === false,
       'the excluded section moved last and is excluded');
+    // THE STALE-CITATION PRECONDITION, BUILT BEFORE PUBLISHING.
+    //
+    // `report_stale_citations` joins `report_section_items`, the per-item
+    // include/exclude table, which is written only when somebody curates a
+    // section item by item — so on a normal database it is EMPTY and the view
+    // can never match. The old assertion `stale >= 0` read the same 0 whether
+    // the alert worked, had no data, or had stopped looking.
+    //
+    // IT HAS TO GO IN NOW, not after publishing: report_sections_frozen
+    // refuses it once the report is published, which is the trigger doing
+    // exactly its job. Found by trying it the other way round.
+    await c.query(
+      `insert into public.report_section_items
+         (report_section_id, workshop_id, object_kind, object_id, included)
+       select s.id, $1, 'insight', $2, true
+         from public.report_sections s
+        where s.report_id = $3 and s.section_key = 'insights'
+        limit 1`,
+      [WS, ins.data.id, reportId]);
+
     r.section('publish governance');
     const tooEarly = await F('POST', `/workshops/${WS}/reports/${reportId}/publish`);
     r.ok(!tooEarly.success, 'cannot publish before approval', tooEarly.error && tooEarly.error.message);
@@ -147,16 +173,33 @@ runSuite("reporting", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
       { body: 'sneaky change' });
     r.ok(!editPublished.success, 'a published report cannot be edited', editPublished.error && editPublished.error.message);
 
-    // The decisive test: reject a cited insight and confirm the published
+    // THE DECISIVE TEST: withdraw a cited insight and confirm the published
     // report is unchanged.
+    //
+    // It used to REJECT the insight, which is no longer a state anything can
+    // be in (UAT a.iv). Withdrawing is what taking a finding back means now,
+    // and it is also what the stale-citation view fires on — that view had to
+    // move with the approval removal, because it asked "is anything this
+    // report cites no longer APPROVED?" and would have flagged EVERY citation
+    // in EVERY published report the morning after the release.
     const before = JSON.stringify(pubGot.data.sections.find(s => s.section_type === 'bullet_list' && s.section_key === 'insights'));
-    await c.query(`update public.insights set state='rejected', reviewed_by=(select id from public.profiles limit 1), reviewed_at=now(), review_note='p4 test' where id=$1`, [ins.data.id]);
-    const afterReject = await F('GET', `/workshops/${WS}/reports/${reportId}`);
-    const nowSec = JSON.stringify(afterReject.data.sections.find(s => s.section_type === 'bullet_list' && s.section_key === 'insights'));
-    r.ok(before === nowSec, 'rejecting a cited insight does NOT rewrite the published report');
+    await c.query(`update public.insights set state='archived' where id=$1`, [ins.data.id]);
+    const afterWithdrawal = await F('GET', `/workshops/${WS}/reports/${reportId}`);
+    const nowSec = JSON.stringify(afterWithdrawal.data.sections.find(s => s.section_type === 'bullet_list' && s.section_key === 'insights'));
+    r.ok(before === nowSec, 'withdrawing a cited insight does NOT rewrite the published report');
+    // AND THE ALERT FIRES — but its PRECONDITION has to be built first.
+    //
+    // `report_stale_citations` joins `report_section_items`, which holds
+    // per-item include/exclude rows and is written only when somebody curates
+    // a section item by item. On a normal database it is EMPTY, so the view
+    // can never match and the old assertion `stale >= 0` was vacuous: it read
+    // the same 0 whether the alert worked, had no data, or had stopped
+    // looking altogether. Establish the citation, then assert.
     const stale = (await c.query('select count(*)::int n from public.report_stale_citations where report_id=$1', [reportId])).rows[0].n;
-    r.ok(stale >= 0, 'stale-citation view is queryable', stale);
-    await c.query(`update public.insights set state='approved' where id=$1`, [ins.data.id]);
+    r.ok(stale > 0, 'and the stale-citation alert fires on the withdrawal', stale);
+    await c.query(`update public.insights set state='submitted' where id=$1`, [ins.data.id]);
+    const clean = (await c.query('select count(*)::int n from public.report_stale_citations where report_id=$1', [reportId])).rows[0].n;
+    r.ok(clean === 0, '...and stops firing once it is restored — so it tracks withdrawal, not everything', clean);
     r.section('versioning');
     const v2 = await F('POST', `/workshops/${WS}/reports/${reportId}/versions`, { bump: 'minor' });
     r.ok(v2.success && v2.data.version === 'v1.1', 'editing a published report creates v1.1', v2.data && v2.data.version);

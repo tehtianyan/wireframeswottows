@@ -1,8 +1,9 @@
 // Dashboard data.
 //
 // Two scopes, matching the two questions people actually ask:
-//   GET /dashboard                  "what needs me today?", across workshops
-//   GET /workshops/{id}/summary     "where is this workshop?", per wireframe §1
+//
+//	GET /dashboard                  "what needs me today?", across workshops
+//	GET /workshops/{id}/summary     "where is this workshop?", per wireframe §1
 //
 // Both are assembled from the object registry rather than a fixed list of
 // tables, so a new object kind appears in the counts without touching this
@@ -26,12 +27,17 @@ import (
 	"swot-tows/pkg/response"
 )
 
+// KindCount is how much of each kind a workshop holds.
+//
+// `approved` and `awaiting_review` are gone with approval (UAT a.iv). Both
+// would now be meaningless rather than merely unused: `approved` would be 0
+// for every kind in every workshop, and `awaiting_review` would equal the
+// total — so a dashboard drawing them would report a room that has agreed
+// nothing and has everything queued for a decision nobody can take.
 type KindCount struct {
-	Kind      string `json:"kind"`
-	Label     string `json:"label"`
-	Total     int    `json:"total"`
-	Approved  int    `json:"approved"`
-	Awaiting  int    `json:"awaiting_review"`
+	Kind  string `json:"kind"`
+	Label string `json:"label"`
+	Total int    `json:"total"`
 }
 
 type ActivityEvent struct {
@@ -51,14 +57,17 @@ type DashboardWorkshop struct {
 	StagesTotal     int         `json:"stages_total"`
 	StagesComplete  int         `json:"stages_complete"`
 	Counts          []KindCount `json:"counts"`
-	AwaitingReview  int         `json:"awaiting_review"`
 	FirstStageKey   string      `json:"first_stage_key"`
 }
 
 type Dashboard struct {
-	Workshops      []DashboardWorkshop `json:"workshops"`
-	AwaitingMyReview int               `json:"awaiting_my_review"`
-	RecentActivity []ActivityEvent     `json:"recent_activity"`
+	Workshops []DashboardWorkshop `json:"workshops"`
+	// NO `awaiting_my_review`. It was the dashboard's headline attention
+	// signal — "nine things are waiting on you across three workshops" — and
+	// with approval removed it would have counted every object in every
+	// workshop a facilitator belongs to, every day, for ever. What remains is
+	// honest: stage progress, the activity trail, and the commonalities.
+	RecentActivity []ActivityEvent `json:"recent_activity"`
 	// Commonalities are the things more than one of these workshops raised.
 	// A facilitator running six sessions a quarter has had no way to notice
 	// that four of them said the same thing — Knowledge can be SEARCHED for a
@@ -77,26 +86,21 @@ func countableKinds() []struct{ Key, Table, Label string } {
 	return out
 }
 
-func countsFor(ctx context.Context, pool *pgxpool.Pool, workshopID string) ([]KindCount, int, error) {
+// countsFor counts what each workshop holds: everything the room still stands
+// behind, which is everything not withdrawn.
+func countsFor(ctx context.Context, pool *pgxpool.Pool, workshopID string) ([]KindCount, error) {
 	counts := []KindCount{}
-	awaiting := 0
 	for _, k := range countableKinds() {
-		var total, approved, submitted int
-		err := pool.QueryRow(ctx, fmt.Sprintf(`
-			select count(*),
-			       count(*) filter (where state = 'approved'),
-			       count(*) filter (where state = 'submitted')
-			from public.%s where workshop_id = $1`, k.Table), workshopID).
-			Scan(&total, &approved, &submitted)
+		var total int
+		err := pool.QueryRow(ctx, fmt.Sprintf(
+			`select count(*) from public.%s where workshop_id = $1 and %s`,
+			k.Table, objects.SQLVisible("")), workshopID).Scan(&total)
 		if err != nil {
-			return nil, 0, err
+			return nil, err
 		}
-		counts = append(counts, KindCount{
-			Kind: k.Key, Label: k.Label, Total: total, Approved: approved, Awaiting: submitted,
-		})
-		awaiting += submitted
+		counts = append(counts, KindCount{Kind: k.Key, Label: k.Label, Total: total})
 	}
-	return counts, awaiting, nil
+	return counts, nil
 }
 
 // GetDashboard — GET /dashboard
@@ -157,7 +161,7 @@ func GetDashboard(w http.ResponseWriter, r *http.Request) {
 
 	out := Dashboard{Workshops: []DashboardWorkshop{}, RecentActivity: []ActivityEvent{}}
 	for _, x := range found {
-		counts, awaiting, err := countsFor(r2.Context(), pool, x.id)
+		counts, err := countsFor(r2.Context(), pool, x.id)
 		if err != nil {
 			failDB(w, err)
 			return
@@ -175,11 +179,6 @@ func GetDashboard(w http.ResponseWriter, r *http.Request) {
 			ID: x.id, Name: x.name, Status: x.status, MethodologyName: x.methodology,
 			MyRole: x.role, StagesTotal: stagesTotal, StagesComplete: stagesComplete,
 			Counts: counts, FirstStageKey: firstStage,
-		}
-		// Only reviewers are actually being asked to do something.
-		if x.role == "facilitator" || x.role == "analyst" {
-			d.AwaitingReview = awaiting
-			out.AwaitingMyReview += awaiting
 		}
 		out.Workshops = append(out.Workshops, d)
 	}
@@ -244,14 +243,13 @@ type HealthSignal struct {
 }
 
 type WorkshopSummary struct {
-	Counts          []KindCount         `json:"counts"`
-	ByCategory      []CategoryCount     `json:"factors_by_category"`
-	Stages          []StageProgressItem `json:"stages"`
-	AwaitingReview  int                 `json:"awaiting_review"`
-	Participants    int                 `json:"participants"`
-	HealthScore     int                 `json:"health_score"`
-	HealthSignals   []HealthSignal      `json:"health_signals"`
-	RecentActivity  []ActivityEvent     `json:"recent_activity"`
+	Counts         []KindCount         `json:"counts"`
+	ByCategory     []CategoryCount     `json:"factors_by_category"`
+	Stages         []StageProgressItem `json:"stages"`
+	Participants   int                 `json:"participants"`
+	HealthScore    int                 `json:"health_score"`
+	HealthSignals  []HealthSignal      `json:"health_signals"`
+	RecentActivity []ActivityEvent     `json:"recent_activity"`
 	// Standing is what the room has produced and what is still waiting on
 	// somebody — the same answer the break-time summary is given, from the
 	// same function, so the panel and the summary cannot disagree in front of
@@ -291,14 +289,14 @@ func GetWorkshopSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	counts, awaiting, err := countsFor(r2.Context(), pool, workshopID)
+	counts, err := countsFor(r2.Context(), pool, workshopID)
 	if err != nil {
 		failDB(w, err)
 		return
 	}
 
 	summary := WorkshopSummary{
-		Counts: counts, AwaitingReview: awaiting,
+		Counts:     counts,
 		ByCategory: []CategoryCount{}, Stages: []StageProgressItem{},
 		HealthSignals: []HealthSignal{}, RecentActivity: []ActivityEvent{},
 	}
@@ -418,21 +416,23 @@ func workshopHealth(s WorkshopSummary, m *methodology.Methodology) ([]HealthSign
 		Message: coverageMessage(emptyCats),
 	})
 
-	// 2. How much of what was captured has been decided on?
-	var totalFactors, approvedFactors int
-	for _, c := range s.Counts {
-		if c.Kind == "factor" {
-			totalFactors, approvedFactors = c.Total, c.Approved
-		}
-	}
-	reviewed := 0
-	if totalFactors > 0 {
-		reviewed = approvedFactors * 100 / totalFactors
-	}
-	signals = append(signals, HealthSignal{
-		Key: "review", Label: "Factors approved", Value: reviewed, Target: 100,
-		Message: fmt.Sprintf("%d of %d captured factors approved", approvedFactors, totalFactors),
-	})
+	// 2. THE APPROVAL SIGNAL IS GONE, NOT ZEROED (UAT 2026-12-03).
+	//
+	//    It read "N of M captured factors approved" and averaged into the
+	//    health score. With approval removed from every object kind there is
+	//    nothing to count: every factor rests at `submitted`, so the signal
+	//    would have reported either a constant 0 or a constant 100 forever.
+	//
+	//    Either would be worse than its absence. A score built from a constant
+	//    still moves the average and still draws a bar, so it reads as a
+	//    measurement — and this product has already shipped three things that
+	//    stated a fact nobody had established. The same reasoning as the health
+	//    denominator that could not reach its own target, and as refusing to
+	//    draw a trend direction from a single workshop.
+	//
+	//    Health is now the mean of coverage and stage progress, minus the
+	//    backlog penalty. The capture counts themselves are untouched and still
+	//    reported; it is only the derived judgement that goes.
 
 	// 3. How far through the methodology — THE STEPS THE ROOM WALKS, not every
 	//    stage the methodology declares.
@@ -469,22 +469,27 @@ func workshopHealth(s WorkshopSummary, m *methodology.Methodology) ([]HealthSign
 		Message: fmt.Sprintf("%d of %d %s stages complete", done, steps, m.Name),
 	})
 
-	// 4. Is a review queue building up?
-	signals = append(signals, HealthSignal{
-		Key: "queue", Label: "Awaiting review", Value: s.AwaitingReview, Target: 0,
-		Message: queueMessage(s.AwaitingReview),
-	})
+	// 4. THE REVIEW BACKLOG SIGNAL GOES TOO, AND IT HAD TO.
+	//
+	//    It counted objects in `submitted` — which, before, meant "captured and
+	//    waiting for a decision". After the approval removal `submitted` is the
+	//    RESTING state, so this counted every note, theme, insight and
+	//    recommendation in the workshop and called them a backlog. A busy
+	//    workshop would have reported a queue of ninety and taken the ten-point
+	//    penalty permanently, with nothing a facilitator could do to clear it.
+	//
+	//    Not a cosmetic removal: left in, it would have made the score fall as
+	//    the room did more work.
 
-	// Score: the mean of coverage, approval and progress, with a penalty for a
-	// review backlog. Simple and explainable on purpose.
+	// Score: the mean of coverage and stage progress. It was a mean of three
+	// with a backlog penalty; approval and the backlog both stopped being
+	// things that can be measured on the same day, and a term that cannot vary
+	// does not belong in an average.
 	coveragePct := 0
 	if len(s.ByCategory) > 0 {
 		coveragePct = covered * 100 / len(s.ByCategory)
 	}
-	score := (coveragePct + reviewed + progress) / 3
-	if s.AwaitingReview > 10 {
-		score -= 10
-	}
+	score := (coveragePct + progress) / 2
 	if score < 0 {
 		score = 0
 	}
@@ -505,13 +510,6 @@ func coverageMessage(empty int) string {
 	}
 }
 
-func queueMessage(n int) string {
-	switch {
-	case n == 0:
-		return "Nothing is waiting for a decision"
-	case n == 1:
-		return "1 item is waiting for review"
-	default:
-		return fmt.Sprintf("%d items are waiting for review", n)
-	}
-}
+// queueMessage was deleted with the review-backlog signal it phrased. Go does
+// not report an unused function, so it would have compiled and shipped as dead
+// weight that reads like a live feature to the next person.

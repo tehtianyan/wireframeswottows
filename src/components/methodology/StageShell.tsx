@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
-import { ChevronDown, ClipboardCheck, LayoutPanelLeft, PenLine, Users } from "lucide-react";
+import { ChevronDown, LayoutPanelLeft, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { splitStages, stageAsideFromFlow } from "@/lib/stages";
 import { BuildBadge } from "@/components/workshop-ui";
@@ -25,7 +25,6 @@ export function StageShell({
   category,
   guidance,
   assistant,
-  reviewMode = false,
   dense = false,
   children,
 }: {
@@ -35,7 +34,6 @@ export function StageShell({
   guidance?: string;
   /** The stage's AI actions, as a header control. Renders itself or nothing. */
   assistant?: ReactNode;
-  reviewMode?: boolean;
   /**
    * The content IS the screen — used by the capture board.
    *
@@ -190,15 +188,11 @@ export function StageShell({
                 />
               </DrawerLink>
               {assistant}
-              <Link
-                to="/w/$workshopId/stage/$stageKey"
-                params={{ workshopId: workshop.id, stageKey: stage.key }}
-                search={reviewMode ? {} : { mode: "review" as const }}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded border border-border px-2.5 py-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
-              >
-                {reviewMode ? <PenLine className="size-3.5" /> : <ClipboardCheck className="size-3.5" />}
-                {reviewMode ? "Back to stage" : "Review mode"}
-              </Link>
+              {/* The "Review mode" toggle stood here. It went with approval
+                  (UAT a.iv, 2026-12-03) along with the Review Board it opened
+                  and the `?mode=review` param behind it. Nothing replaces it:
+                  there is no decision left to take on a note's wording, and
+                  publishing a report is the one gate that remains. */}
             </div>
           </div>
 

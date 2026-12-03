@@ -202,7 +202,24 @@ func UpdateReportSection(w http.ResponseWriter, r *http.Request) {
 	response.OK(w, map[string]string{"id": sectionID, "generated_by": newGeneratedBy})
 }
 
+// reviewDecisionBody is the {action, note} shape a review decision takes.
+//
+// It used to live in factors.go as `reviewFactorBody` and be shared by three
+// endpoints; two of them went when approval was removed (UAT a.iv), so it
+// moved here, to its one remaining caller.
+type reviewDecisionBody struct {
+	Action string  `json:"action"` // "submit" | "approve" | "reject"
+	Note   *string `json:"note"`
+}
+
 // ReviewReport — POST /workshops/{id}/reports/{reportId}/review
+//
+// THE REPORT'S LIFECYCLE IS NOW THE ONLY CONTENT GATE IN THE PRODUCT.
+// Approving a factor, theme, relationship, insight or recommendation was
+// removed on 2026-12-03; `public.reports` deliberately keeps its own
+// `draft|submitted|approved|published|rejected|archived`, because publishing
+// is what puts something in front of an executive and that decision still
+// belongs to a named facilitator.
 func ReviewReport(w http.ResponseWriter, r *http.Request) {
 	r2, ok := httpctx.RequireAuth(w, r)
 	if !ok {
@@ -220,7 +237,7 @@ func ReviewReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var body reviewFactorBody
+	var body reviewDecisionBody
 	if err := json.NewDecoder(r2.Body).Decode(&body); err != nil {
 		response.Fail(w, response.CodeValidationError, "invalid request body")
 		return

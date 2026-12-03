@@ -215,9 +215,12 @@ export function ObjectForm({
                     </span>
                     <span className="min-w-0">
                       <span className="block font-medium">{item.label}</span>
-                      {item.state !== "approved" && (
-                        <span className="font-mono text-[10px] text-muted-foreground">{item.state}</span>
-                      )}
+                      {/* The state used to be shown for anything not yet
+                          approved, so a citation picker could warn that the
+                          evidence was still open. Nothing is approved now and
+                          `submitted` is the resting state, so this would
+                          label every citable item with the same word. A
+                          withdrawn item is not offered here at all. */}
                     </span>
                   </button>
                 ))}

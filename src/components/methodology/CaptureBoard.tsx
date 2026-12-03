@@ -234,9 +234,12 @@ export function CaptureBoard({
    * affordance is honest, a guessed one is not.
    */
   const isMine = (f: Factor) => Boolean(me?.user_id && f.created_by === me.user_id);
-  // Who may correct a note the room has already decided on. The same two roles
-  // the API calls reviewers, named here once so the board and the server agree
-  // on which of them is being asked about.
+  // WHO MAY TOUCH A NOTE SOMEBODY ELSE WROTE — App Spec §3.17, "Edit
+  // Others": a facilitator or an analyst may, a participant may not. The same
+  // two roles `loadFactorForWrite` checks, named here once so the board does
+  // not offer a drag the server will refuse. That mismatch is UAT c.ii: Go
+  // returned 403, the optimistic move rolled back, and the note snapped home
+  // in silence.
   const reviewer = facilitator || myRole === "analyst";
   const canAddTo = (key: string) => contributor && (facilitator || key === focusedKey);
 
@@ -579,7 +582,7 @@ export function CaptureBoard({
     const byFactor = new Map<string, WorkObject>();
     const members = new Map<string, string[]>();
     for (const t of themesQuery.data ?? []) {
-      if (t.state === "rejected" || t.state === "archived") continue;
+      if (t.state === "archived") continue;
       const ids = t.evidence?.factor ?? [];
       if (ids.length === 0) continue;
       members.set(t.id, ids);
@@ -595,7 +598,7 @@ export function CaptureBoard({
       // `archived` is a note "Deduplicate and Fix" folded into a near-duplicate. It
       // is kept so the merge can be undone, but it is off the wall — leaving
       // it visible would make a merge look like it had done nothing.
-      if (f.state === "rejected" || f.state === "archived") continue;
+      if (f.state === "archived") continue;
       m.get(f.category_key)?.push(f);
     }
     for (const list of m.values()) list.sort(compareForBoard);
@@ -714,7 +717,7 @@ export function CaptureBoard({
     for (const id of factorIds) {
       const f = factors.find((x) => x.id === id);
       if (!f || f.category_key === categoryKey) continue;
-      if (f.state === "approved" || f.state === "rejected") {
+      if (f.state === "archived") {
         frozen++;
         continue;
       }
@@ -797,11 +800,19 @@ export function CaptureBoard({
     const rest = (themes.members.get(themeId) ?? []).filter((x) => !leaving.has(x));
     if (rest.length > 0) return { kind: "set", themeId, ids: rest };
 
+    // A WITHDRAWN theme is not dissolved as a side effect of a drag.
+    //
+    // This refusal used to be about approval: emptying an approved theme
+    // would have retracted somebody's decision about a named set of notes.
+    // That decision no longer exists, so what remains is the undo rule —
+    // archiving is reversible and deleting is not, and turning a withdrawn
+    // theme into a deleted one while somebody drags one note out of it is not
+    // a thing to do quietly.
     const theme = themesQuery.data?.find((t) => t.id === themeId);
-    if (theme && (theme.state === "approved" || theme.state === "rejected")) {
+    if (theme && theme.state === "archived") {
       toast.error(
-        `"${theme.title ?? "That theme"}" has been reviewed, so it cannot be emptied. ` +
-          "Reopen it on the Synthesis stage first.",
+        `"${theme.title ?? "That theme"}" has been withdrawn, so it cannot be emptied. ` +
+          "Restore it on the Synthesis stage first.",
       );
       return null;
     }
@@ -1094,8 +1105,8 @@ export function CaptureBoard({
               moves a note sitting in the wrong panel into the one it belongs in
             </strong>{" "}
             — which is why it has to read every panel rather than only this stage's. Changes are
-            applied straight away, listed below, and any of them can be undone. Nothing is approved
-            and nothing is deleted.{" "}
+            applied straight away, listed below, and any of them can be undone. Nothing is
+            deleted.{" "}
             <strong className="font-medium text-foreground">
               This is not the same as grouping notes into a theme:
             </strong>{" "}
@@ -1129,12 +1140,11 @@ export function CaptureBoard({
             selecting={selecting}
             onToggleSelect={toggleSelected}
             movable={(byCategory.get(category.key) ?? []).filter(
-              (f) => f.state !== "approved" && f.state !== "rejected",
+              (f) => f.state !== "archived",
             )}
             scores={scores}
             canAdd={canAddTo(category.key)}
             canMove={contributor}
-            canCorrect={reviewer}
             {...(category.key === focusedKey && aiSlot ? { assist: aiSlot } : {})}
             {...(renderThemeRating ? { renderThemeRating } : {})}
             drag={dragging.drag}
@@ -1608,7 +1618,6 @@ function Quadrant({
   scores,
   canAdd,
   canMove,
-  canCorrect,
   assist,
   drag,
   target,
@@ -1635,8 +1644,6 @@ function Quadrant({
   scores: Map<string, NoteScore>;
   canAdd: boolean;
   canMove: boolean;
-  /** May correct a note that has already been reviewed. */
-  canCorrect: boolean;
   /** Which notes are picked out for a bulk action. */
   selected: Set<string>;
   /** Selection mode: a tap selects rather than opening the editor. */
@@ -1770,7 +1777,6 @@ function Quadrant({
                 factor={block.factor}
                 category={category}
                 canEdit={canMove}
-                canCorrect={canCorrect}
                 canMove={canMove}
                 score={scores.get(block.factor.id) ?? null}
                 selected={selected.has(block.factor.id)}
@@ -1811,7 +1817,6 @@ function Quadrant({
                   category={category}
                   scores={scores}
                   canEdit={canMove}
-                  canCorrect={canCorrect}
                   canMove={canMove}
                   isTarget={target?.kind === "theme" && target.themeId === block.theme.id}
                   draggingId={drag?.factorId ?? null}
@@ -1949,7 +1954,6 @@ function ThemeStack({
   category,
   scores,
   canEdit,
-  canCorrect,
   canMove,
   isTarget,
   draggingId,
@@ -1968,8 +1972,6 @@ function ThemeStack({
   category: FactorCategory;
   scores: Map<string, NoteScore>;
   canEdit: boolean;
-  /** May correct a note already reviewed. */
-  canCorrect: boolean;
   /** The group's rating of this theme, when the methodology declares one. */
   rating?: ReactNode;
   /** Whether a note can be lifted back OUT of this stack. */
@@ -1987,7 +1989,7 @@ function ThemeStack({
   savingId: string | null;
 }) {
   const tint = `var(--${category.color_token})`;
-  const decided = theme.state === "approved" || theme.state === "rejected";
+  const withdrawn = theme.state === "archived";
 
   return (
     <div
@@ -2065,7 +2067,7 @@ function ThemeStack({
               onDragHandle={canMove ? (e, el) => onDragHandle(f, e, el) : undefined}
               isSaving={savingId === f.id}
             />
-            {canEdit && !decided && (
+            {canEdit && !withdrawn && (
               <button
                 type="button"
                 onClick={() => onRemove(f.id)}

@@ -125,7 +125,6 @@ export function StickyNote({
   factor,
   category,
   canEdit,
-  canCorrect,
   canMove,
   score,
   themed,
@@ -145,12 +144,6 @@ export function StickyNote({
   factor: Factor;
   category: FactorCategory | undefined;
   canEdit: boolean;
-  /**
-   * The caller may correct a note that has already been reviewed — a
-   * facilitator or an analyst. Separate from `canEdit`, which is "may write
-   * on this board at all": a participant has the second and not the first.
-   */
-  canCorrect?: boolean;
   canMove: boolean;
   /** The group's prioritization figure, when there is one to show. */
   score?: NoteScore | null;
@@ -199,22 +192,21 @@ export function StickyNote({
   /** Where the press started, so a drag is not also read as a click. */
   const pressRef = useRef<{ x: number; y: number } | null>(null);
 
-  // A decided note is frozen for its AUTHOR — an approval has to refer to
-  // text somebody actually approved.
+  // WITHDRAWN IS THE ONLY FROZEN STATE NOW (UAT a.iv, 2026-12-03).
   //
-  // A REVIEWER MAY STILL CORRECT IT (2026-11-14). UAT asked for this, and the
-  // reasoning is that the facilitator is the person the decision belongs to:
-  // a typo on an approved note that reaches the exported report previously had
-  // no fix short of rejecting the note and asking the room for it again. The
-  // API allows exactly the same thing and records the previous wording.
+  // Approval used to freeze a note for its author while letting a facilitator
+  // correct it, and refused the drag either way because moving a note changed
+  // which category it had been approved in. None of those distinctions
+  // survive: nothing is approved, so there is no decision for an edit to
+  // contradict, and the whole `canCorrect` carve-out went with it.
   //
-  // IT DOES NOT UNFREEZE THE DRAG. Rewording a note is a correction; moving it
-  // to another panel changes which category it was approved in, which is a
-  // decision rather than a correction. The API refuses that too, so the two
-  // surfaces state one rule rather than two.
-  const decided = factor.state === "approved" || factor.state === "rejected";
-  const editable = canEdit && (!decided || Boolean(canCorrect));
-  const draggable = canMove && !decided && !editing && Boolean(onDragHandle);
+  // `archived` still freezes, and for a different reason — "Deduplicate and
+  // Fix" stores a merged note's before-state so the merge can be undone, and
+  // editing it afterwards would make that undo restore text nobody wrote. The
+  // API refuses the same thing, so the two surfaces state one rule.
+  const withdrawn = factor.state === "archived";
+  const editable = canEdit && !withdrawn;
+  const draggable = canMove && !withdrawn && !editing && Boolean(onDragHandle);
 
   useEffect(() => {
     if (editing) inputRef.current?.focus();
@@ -486,13 +478,17 @@ export function StickyNote({
         {/* `overflow-hidden` on the footer, and `shrink-0` on the right-hand
             group: on a 120px tile the two groups otherwise overlap, and the
             delete icon ends up sitting on top of the expand control and
-            eating its clicks. Found on production, where every note carries a
-            state pill — a board of approved notes never shows it. */}
+            eating its clicks. Found on production, where every note then
+            carried an "IN REVIEW" pill. Since approval was removed a normal
+            note shows no pill at all, which gives that space back — but the
+            overlap guard stays, because a draft or a merged note still has
+            one and `visual-board.js` asserts no two controls overlap. */}
         <div className="mt-2 flex shrink-0 items-center justify-between gap-1.5 overflow-hidden">
           <div className="flex min-w-0 items-center gap-1.5">
-            {factor.state !== "approved" && (
-              <FactorStatePill state={factor.state} compact />
-            )}
+            {/* FactorStatePill returns null for `submitted`, so this needs
+                no state test of its own any more — the one statement of
+                "which states are worth a badge" lives in FactorCard. */}
+            <FactorStatePill state={factor.state} compact />
             {score && <ScorePill score={score} tint={tint} />}
             {isSaving && <Loader2 className="size-3 animate-spin text-muted-foreground" />}
             {/* THE EXPAND CONTROL LIVES IN THE FOOTER, not under the text,
@@ -523,13 +519,14 @@ export function StickyNote({
             )}
           </div>
           <div className="flex shrink-0 items-center gap-1">
-            {/* NOT ON A DECIDED NOTE, even for the facilitator who may now
-                reword one. The API refuses to delete an approved factor —
-                "reject it instead so the decision stays on the record" — so
-                showing the bin here would be a control that cannot work, the
-                same shape as every other offer this product has had to
-                withdraw. Correcting and destroying are different acts. */}
-            {editable && !decided && onDelete && (
+            {/* The bin follows `editable`, which now means "not withdrawn".
+                A note that is part of a THEME is also undeletable — the API
+                refuses it, because `synthesis_factors` cascades and the note
+                would vanish from the theme silently — and that case needs no
+                test here: a themed note is rendered by ThemeStack, which is
+                passed no `onDelete` at all. The control and the rule already
+                agree. */}
+            {editable && onDelete && (
               <button
                 type="button"
                 onClick={onDelete}

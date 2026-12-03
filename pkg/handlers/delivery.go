@@ -85,16 +85,17 @@ type DeliveryItem struct {
 	// methodology no longer declares, comes back in the first column rather
 	// than vanishing from a board that is meant to show all the work.
 	State string `json:"state"`
-	// ObjectState is the governance lifecycle — draft, submitted, approved.
-	// Shown on the card, because a board that hides it would present work
-	// nobody has agreed to as if it were agreed.
-	ObjectState string  `json:"object_state"`
-	GroupID     *string `json:"group_id"`
-	GroupTitle  string  `json:"group_title"`
-	TypeKey     string  `json:"type_key"`
-	TypeName    string  `json:"type_name"`
-	Rank        int     `json:"rank"`
-	Priority    string  `json:"priority"`
+	// NO `object_state`. It carried draft|submitted|approved and the card drew
+	// it, so work nobody had agreed to was not presented as agreed. With
+	// approval removed the board's own query excludes the only other state
+	// there is, so every row would have reported the identical value —
+	// a badge that cannot vary, which says nothing and reads as if it does.
+	GroupID    *string `json:"group_id"`
+	GroupTitle string  `json:"group_title"`
+	TypeKey    string  `json:"type_key"`
+	TypeName   string  `json:"type_name"`
+	Rank       int     `json:"rank"`
+	Priority   string  `json:"priority"`
 
 	// ---- what it takes to deliver it (UAT 2026-11-14) ----
 	//
@@ -423,14 +424,13 @@ func loadDeliveryBoard(ctx context.Context, pool *pgxpool.Pool, m *methodology.M
 		orderCol = "coalesce(o.board_position, 0)"
 	}
 
-	// REJECTED AND ARCHIVED WORK IS OFF THE BOARD; everything else is on it.
+	// WITHDRAWN WORK IS OFF THE BOARD; everything else is on it.
 	//
-	// Only showing `approved` was the other candidate and would have drawn an
-	// empty board for every real workshop — production's actions are all
-	// `submitted`, because the lifecycle advances by a decision nobody has
-	// taken yet. So the board shows the work and labels its governance state,
-	// which is the honest version: a card you can see is a card you can ask
-	// about.
+	// Showing only `approved` was the other candidate when this was built, and
+	// it would have drawn an empty board for every real workshop. Approval has
+	// since been removed altogether, so the choice made here is now the only
+	// one available — and the card no longer labels a governance state,
+	// because there is only one left for it to report.
 	// THE DELIVERY DETAIL COLUMNS ARE ASKED FOR ONLY IF THE KIND HAS THEM.
 	// `recommendation` is the only deliverable kind today, and it is exactly
 	// the untaken branch that breaks when a second one arrives — the same
@@ -455,12 +455,12 @@ func loadDeliveryBoard(ctx context.Context, pool *pgxpool.Pool, m *methodology.M
 
 	q := fmt.Sprintf(`
 		select o.id::text, o.title, coalesce(o.description, ''),
-		       coalesce(o.%s, ''), o.state,
+		       coalesce(o.%s, ''),
 		       %s, %s, %s, %s, %s, %s,
 		       %s
 		from public.%s o
 		%s%s
-		where o.workshop_id = $1 and o.state not in ('rejected', 'archived')
+		where o.workshop_id = $1 and o.state <> 'archived'
 		order by %s, %s, o.created_at, o.id`,
 		kind.DeliveryCol, parentCol, parentTitle, typeKey, typeName, orderCol, priorityCol,
 		deliveryCols,
@@ -476,7 +476,7 @@ func loadDeliveryBoard(ctx context.Context, pool *pgxpool.Pool, m *methodology.M
 		var stored string
 		var positionInGroup int
 		var start, end *time.Time
-		if err := rows.Scan(&it.ID, &it.Title, &it.Description, &stored, &it.ObjectState,
+		if err := rows.Scan(&it.ID, &it.Title, &it.Description, &stored,
 			&it.GroupID, &it.GroupTitle, &it.TypeKey, &it.TypeName,
 			&positionInGroup, &it.Priority,
 			&it.OwnerUserID, &it.OwnerName, &it.OwnerEmail, &start, &end, &it.EffortPersonDays,
@@ -612,17 +612,19 @@ type setDeliveryPlanBody struct {
 // A SEPARATE ENDPOINT, AND THAT IS THE WHOLE POINT (DECIDED 2026-11-14).
 //
 // The obvious implementation was the generic object PATCH, and it was wrong in
-// a way only an export printed to the screen revealed: UpdateObject freezes an
+// a way only an export printed to the screen revealed: UpdateObject froze an
 // APPROVED object, so the actions a facilitator most wants to plan — the ones
 // the room agreed — were exactly the ones that could not be planned. The write
 // was refused and the board went on showing "Add owner, dates, effort, value".
 //
-// The freeze is right for CONTENT: an approval refers to a wording somebody
-// approved, so rewriting the title afterwards would make the record lie. None
-// of that applies here. Who will do an agreed action, and by when, is decided
-// AFTER the decision to do it — it is delivery, not content, which is why
-// moving a card between columns already has an endpoint of its own rather than
-// going through the object PATCH. This is the second field of that same kind.
+// THAT FREEZE IS GONE with approval (2026-12-03), so the original reason for
+// splitting this off no longer applies — and the split is kept anyway, on the
+// reason that was always underneath it. Who will do an action, and by when, is
+// decided AFTER the decision to do it: it is delivery, not content. Keeping
+// them apart is why moving a card between columns already has an endpoint of
+// its own, and it means the two actions carry separate audit rows, so "the
+// plan changed" and "what we agreed to do changed" stay distinguishable in the
+// trail. This is the second field of that same kind.
 //
 // ONLY THE DELIVERY GROUP. The registry says which fields those are, so this
 // cannot become a back door that edits a title past the freeze: a field
@@ -1102,10 +1104,19 @@ func jiraDescription(it DeliveryItem, rating weights.Aggregate, contributors int
 		parts = append(parts, strings.Join(plan, "\n"))
 	}
 
-	if it.ObjectState != "" && it.ObjectState != "approved" {
-		parts = append(parts, fmt.Sprintf(
-			"Status in the workshop: %s — not yet approved.", it.ObjectState))
-	}
+	// NO "NOT YET APPROVED" LINE ANY MORE, and removing it was not optional.
+	//
+	// This printed whenever the object was not `approved`. With approval
+	// removed every action rests at `submitted`, so it would have stamped
+	// "Status in the workshop: submitted — not yet approved" on EVERY row of
+	// every export — a caveat over work the room had agreed, read by a sponsor
+	// in a ticket months later with nobody left to correct it. Exactly the
+	// shape of "not yet rated" printed over rated work, and of a flag that is
+	// false for everything.
+	//
+	// Nothing replaces it: there is no longer a distinction in the data for it
+	// to report. A withdrawn action is excluded from the board altogether, so
+	// it never reaches this function.
 	parts = append(parts, fmt.Sprintf("Rank on the %s: %d.", strings.ToLower(board.Label), it.Rank+1))
 
 	return strings.Join(parts, "\n\n")

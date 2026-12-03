@@ -244,7 +244,15 @@ export interface WorkshopDetail extends Workshop {
 
 export type WorkshopRole = "facilitator" | "participant" | "analyst" | "executive_viewer" | "observer";
 
-/** Mirrors `reviewerRoles` in pkg/handlers/factors.go. */
+/**
+ * Mirrors `reviewerRoles` in pkg/handlers/factors.go.
+ *
+ * Since approval was removed from content (UAT a.iv) this answers two
+ * narrower questions, and both are real: who may review a REPORT, which is
+ * the only gate left; and who may edit content somebody else wrote (App Spec
+ * §3.17), which is what the capture board has to mirror or it offers a drag
+ * the server refuses.
+ */
 export const REVIEWER_ROLES: WorkshopRole[] = ["facilitator", "analyst"];
 /** Mirrors `votingRoles` in pkg/handlers/votes.go. */
 export const VOTING_ROLES: WorkshopRole[] = ["facilitator", "participant", "analyst"];
@@ -252,11 +260,21 @@ export const VOTING_ROLES: WorkshopRole[] = ["facilitator", "participant", "anal
 export const canReview = (role: WorkshopRole) => REVIEWER_ROLES.includes(role);
 export const canVote = (role: WorkshopRole) => VOTING_ROLES.includes(role);
 
-/** The governance lifecycle every object type shares (App Spec §8). */
-// `archived` is what a note becomes when "Deduplicate and Fix" folds it into a
-// near-duplicate: kept, never deleted, so the merge can be undone and nobody's
-// contribution is thrown away.
-export type FactorState = "draft" | "submitted" | "approved" | "rejected" | "archived";
+/**
+ * The governance lifecycle every object type shares (App Spec §8), after
+ * approval was removed on 2026-12-03 (UAT a.iv). Mirrors pkg/objects/lifecycle.go
+ * and the CHECK added by 20261203100000.
+ *
+ * `submitted` IS THE RESTING STATE. Nothing is pending a decision, so a UI
+ * that draws "in review" or "awaiting approval" from this is drawing it for
+ * every object in the workshop.
+ *
+ * `archived` is what a note becomes when "Deduplicate and Fix" folds it into
+ * a near-duplicate: kept, never deleted, so the merge can be undone and
+ * nobody's contribution is thrown away. It is also what withdrawing something
+ * means now — the only state that still changes how anything behaves.
+ */
+export type FactorState = "draft" | "submitted" | "archived";
 
 export interface MethodologySummary {
   id: string;
@@ -311,9 +329,13 @@ export interface Factor {
   created_by: string | null;
   state: FactorState;
   votes: number;
-  reviewed_by: string | null;
-  reviewed_at: string | null;
-  review_note: string | null;
+  /**
+   * No `reviewed_by`/`reviewed_at`/`review_note`. The columns survive in
+   * the database as the record of decisions that were really taken, but the
+   * API stopped returning them with approval: every factor now rests at
+   * `submitted`, so "reviewed by Jane" beside one would assert a status the
+   * product no longer has.
+   */
   created_at: string;
   /**
    * The capture board's hand-set order within a category, or null when the
@@ -428,9 +450,7 @@ export interface WorkObject {
   generated_by: "human" | "ai" | "hybrid";
   confidence_score: number | null;
   created_by: string | null;
-  reviewed_by: string | null;
-  reviewed_at: string | null;
-  review_note: string | null;
+  /** No review fields — see the note on Factor. */
   created_at: string;
   fields: Record<string, unknown>;
   evidence: Partial<Record<CitableKind, string[]>>;
@@ -441,7 +461,7 @@ export interface WorkObject {
    * Which kind this row's endpoints are — "factor" or "synthesis".
    *
    * PER ROW, not per stage. SWOT-TOWS pairs themes now, but relationships
-   * created before that pair factors and are approved analysis somebody did;
+   * created before that pair factors, and are analysis somebody did;
    * reading the pair kind from the stage's current config would render every
    * one of them with two empty endpoints.
    */
@@ -480,8 +500,6 @@ export const objectsApi = {
     apiPatch<{ id: string }>(`/workshops/${workshopId}/${route}/${objectId}`, input),
   remove: (workshopId: string, route: string, objectId: string) =>
     apiDelete<{ id: string }>(`/workshops/${workshopId}/${route}/${objectId}`),
-  review: (workshopId: string, route: string, objectId: string, input: { action: "approve" | "reject"; note?: string }) =>
-    apiPost<{ id: string; state: FactorState }>(`/workshops/${workshopId}/${route}/${objectId}/review`, input),
   /**
    * The facilitator's running order. THE WHOLE SCOPE IS SENT, not one move —
    * positions are rewritten 0..n-1 in a transaction, so it is idempotent and
@@ -871,8 +889,12 @@ export interface DeliveryItem {
   description: string;
   /** Always a key the board has a column for; never empty. */
   state: string;
-  /** The governance lifecycle, shown so unagreed work is visibly unagreed. */
-  object_state: string;
+  /**
+   * No `object_state`. It carried the governance lifecycle so unagreed work
+   * was visibly unagreed; the board's own query excludes the only other state
+   * there is now, so every row would have reported the same value. The server
+   * stopped sending it.
+   */
   group_id: string | null;
   group_title: string;
   type_key: string;
@@ -990,8 +1012,6 @@ export interface KindCount {
   kind: string;
   label: string;
   total: number;
-  approved: number;
-  awaiting_review: number;
 }
 
 export interface ActivityEvent {
@@ -1011,7 +1031,6 @@ export interface DashboardWorkshop {
   stages_total: number;
   stages_complete: number;
   counts: KindCount[];
-  awaiting_review: number;
   first_stage_key: string;
 }
 
@@ -1067,7 +1086,6 @@ export interface WorkshopSummary {
   counts: KindCount[];
   factors_by_category: CategoryCount[];
   stages: StageProgressItem[];
-  awaiting_review: number;
   participants: number;
   health_score: number;
   health_signals: HealthSignal[];
@@ -1104,14 +1122,19 @@ export interface ActionStanding {
   owner: string;
   /** True once any of the delivery detail has been filled in. */
   planned: boolean;
-  approved: boolean;
   group?: string;
 }
 
 export interface WorkshopStanding {
   stages: StageStanding[];
-  /** Submitted items per kind label — which queue is blocked, not a total. */
-  awaiting_review: Record<string, number>;
+  /**
+   * No `awaiting_review`. It counted submitted items per kind so a summary
+   * could name which queue was blocked; with approval removed `submitted` is
+   * the resting state, so the same count means "everything in the workshop"
+   * and the sentence it produced would be a standing instruction to review
+   * work that needs no reviewing. The prompt that read it was rewritten in
+   * 20261203120000.
+   */
   themes: number;
   /** How the themes are spread: the countable half of "emerging properties". */
   themes_by_category: Record<string, number>;
@@ -1133,6 +1156,11 @@ export const dashboardApi = {
 /** Turns an audit action into something a person can read. */
 export function describeActivity(e: ActivityEvent): string {
   const [object, verb] = e.action.split(".");
+  // `approved` and `rejected` STAY. Approval was removed from content on
+  // 2026-12-03, but `audit_events` keeps every decision ever taken and this
+  // feed renders real history — dropping them would print a raw verb for the
+  // months the Review Board existed. They are also still written today by the
+  // report lifecycle, which is the one gate that remains.
   const readable: Record<string, string> = {
     created: "added", updated: "edited", deleted: "removed",
     approved: "approved", rejected: "rejected", voted: "voted on",
@@ -1656,8 +1684,6 @@ export const workshopsApi = {
   ) => apiPatch<{ id: string }>(`/workshops/${id}/factors/${factorId}`, input),
   deleteFactor: (id: string, factorId: string) =>
     apiDelete<{ id: string }>(`/workshops/${id}/factors/${factorId}`),
-  reviewFactor: (id: string, factorId: string, input: { action: "approve" | "reject"; note?: string }) =>
-    apiPost<{ id: string; state: FactorState }>(`/workshops/${id}/factors/${factorId}/review`, input),
 
   /**
    * The facilitator's hand-set order for one category on the capture board.

@@ -97,11 +97,12 @@ export function PrioritizationGrid({
     return s;
   }, [definitions, myRole]);
 
-  // Only factors that survived review are worth weighing. A methodology whose
-  // capture stage auto-approves never produces anything in 'submitted', and
-  // this filter is then a no-op.
+  // Everything the room still stands behind is worth weighing. This used to
+  // exclude `rejected`, which no longer exists; `archived` is what
+  // withdrawing a note means now, and a withdrawn note must not keep
+  // collecting votes — the API refuses the write for the same reason.
   const eligible = useMemo(
-    () => (factorsQuery.data ?? []).filter((f) => f.state !== "rejected"),
+    () => (factorsQuery.data ?? []).filter((f) => f.state !== "archived"),
     [factorsQuery.data],
   );
 
@@ -315,7 +316,9 @@ function CategoryColumn({
                 </span>
               )}
             </div>
-            {f.state !== "approved" && <FactorStatePill state={f.state} className="mt-1.5" />}
+            {/* FactorStatePill draws nothing for `submitted`, so a normal
+                factor shows no badge and this needs no state test. */}
+            <FactorStatePill state={f.state} className="mt-1.5" />
 
             <div className="mt-2 flex flex-col gap-2">
               {definitions.map((d) => {

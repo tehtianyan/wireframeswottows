@@ -35,20 +35,21 @@ import (
 // Object is the wire shape shared by every kind. Kind-specific columns live
 // under Fields so one struct serves all four.
 type Object struct {
-	ID              string                 `json:"id"`
-	WorkshopID      string                 `json:"workshop_id"`
-	Kind            string                 `json:"kind"`
-	Title           *string                `json:"title"`
-	Description     *string                `json:"description"`
-	State           string                 `json:"state"`
-	GeneratedBy     string                 `json:"generated_by"`
-	ConfidenceScore *float64               `json:"confidence_score"`
-	CreatedBy       *string                `json:"created_by"`
-	ReviewedBy      *string                `json:"reviewed_by"`
-	ReviewedAt      *string                `json:"reviewed_at"`
-	ReviewNote      *string                `json:"review_note"`
-	CreatedAt       string                 `json:"created_at"`
-	Fields          map[string]interface{} `json:"fields"`
+	ID              string   `json:"id"`
+	WorkshopID      string   `json:"workshop_id"`
+	Kind            string   `json:"kind"`
+	Title           *string  `json:"title"`
+	Description     *string  `json:"description"`
+	State           string   `json:"state"`
+	GeneratedBy     string   `json:"generated_by"`
+	ConfidenceScore *float64 `json:"confidence_score"`
+	CreatedBy       *string  `json:"created_by"`
+	// No `reviewed_by`/`reviewed_at`/`review_note` — see the note on Factor.
+	// The columns remain as the historical record; nothing reads them, and
+	// every object now rests at `submitted`, so returning them would assert a
+	// status the product no longer has.
+	CreatedAt string                 `json:"created_at"`
+	Fields    map[string]interface{} `json:"fields"`
 	// Evidence maps a cited kind to the ids this object cites.
 	Evidence map[string][]string `json:"evidence"`
 	// Set only for kinds with a Pairing (the relationship matrix).
@@ -147,7 +148,7 @@ func sharedColumns(kind *objects.Kind) []string {
 		cols = append(cols, "description")
 	}
 	return append(cols, "state", "generated_by", "confidence_score",
-		"created_by", "reviewed_by", "reviewed_at", "review_note", "created_at")
+		"created_by", "created_at")
 }
 
 // ListObjects — GET /workshops/{id}/{kind}?state=submitted
@@ -213,7 +214,6 @@ func ListObjects(w http.ResponseWriter, r *http.Request) {
 func scanObject(rows pgx.Rows, kind *objects.Kind) (*Object, error) {
 	var o Object
 	var createdAt time.Time
-	var reviewedAt *time.Time
 	fieldVals := make([]interface{}, len(kind.Fields))
 
 	dest := []interface{}{&o.ID, &o.WorkshopID, &o.Title}
@@ -221,7 +221,7 @@ func scanObject(rows pgx.Rows, kind *objects.Kind) (*Object, error) {
 		dest = append(dest, &o.Description)
 	}
 	dest = append(dest, &o.State, &o.GeneratedBy, &o.ConfidenceScore,
-		&o.CreatedBy, &o.ReviewedBy, &reviewedAt, &o.ReviewNote, &createdAt)
+		&o.CreatedBy, &createdAt)
 	for i := range kind.Fields {
 		dest = append(dest, &fieldVals[i])
 	}
@@ -274,10 +274,6 @@ func scanObject(rows pgx.Rows, kind *objects.Kind) (*Object, error) {
 	// stores. Clients parse it with Date() or compare it lexically; both are
 	// unaffected, because the fraction sorts correctly as text.
 	o.CreatedAt = createdAt.Format(time.RFC3339Nano)
-	if reviewedAt != nil {
-		s := reviewedAt.Format(time.RFC3339)
-		o.ReviewedAt = &s
-	}
 	o.Fields = map[string]interface{}{}
 	for i, f := range kind.Fields {
 		o.Fields[f.Name] = fieldVals[i]
@@ -665,9 +661,16 @@ func UpdateObject(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if row.state == "approved" || row.state == "rejected" {
+	// NOTHING IS FROZEN BY STATE HERE ANY MORE except withdrawal. Approval was
+	// removed (UAT a.iv) and with it the promise that an approved wording stays
+	// as approved, so the freeze that kept that promise has nothing left to
+	// keep. `archived` is a different rule and stays: Deduplicate and Fix folds
+	// a duplicate into it and stores the before-state, so editing a folded item
+	// afterwards would make the undo restore text nobody wrote.
+	if row.state == objects.StateArchived {
 		response.Fail(w, response.CodeInvalidStateTransition,
-			"This "+strings.ToLower(kind.Label)+" has already been reviewed and can no longer be edited.")
+			"This "+strings.ToLower(kind.Label)+" has been withdrawn. "+
+				"Restore it first if you want to change it.")
 		return
 	}
 
@@ -783,11 +786,18 @@ func DeleteObject(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if row.state == "approved" {
-		response.Fail(w, response.CodeInvalidStateTransition,
-			"Approved items cannot be deleted — reject it instead so the decision stays on the record.")
+	// See delete_blockers.go. This matters most for an initiative, where
+	// `recommendations.initiative_id` cascades: deleting one heading would
+	// delete every action filed under it and report a 200.
+	refused, err := refuseDeleteIfDepended(ctx, pool, w, kind.Key, strings.ToLower(kind.Label), row.id)
+	if err != nil {
+		failDB(w, err)
 		return
 	}
+	if refused {
+		return
+	}
+
 	// Same as factors: a weight has no foreign key back to its object, so it
 	// outlives the row unless removed here — and an orphan still counts.
 	if err := weights.DeleteForObject(ctx, pool, row.workshopID, row.id); err != nil {
@@ -802,89 +812,6 @@ func DeleteObject(w http.ResponseWriter, r *http.Request) {
 	audit.Record(ctx, pool, user.ID, kind.Key+".deleted", kind.Key, row.id, row.state, "deleted",
 		map[string]interface{}{"workshop_id": row.workshopID})
 	response.OK(w, map[string]string{"id": row.id})
-}
-
-// ReviewObject — POST /workshops/{id}/{kind}/{objectId}/review
-//
-// The same decision point as ReviewFactor, for every other kind. Reviewers
-// only, rejection needs a reason, and the decision is always attributed.
-func ReviewObject(w http.ResponseWriter, r *http.Request) {
-	r2, ok := httpctx.RequireAuth(w, r)
-	if !ok {
-		return
-	}
-	kind, ok := kindFromRoute(w, r2)
-	if !ok {
-		return
-	}
-	user := httpctx.UserFromContext(r2.Context())
-	workshopID := chi.URLParam(r2, "id")
-	objectID := chi.URLParam(r2, "objectId")
-	pool := mustPool(r2, w)
-	if pool == nil {
-		return
-	}
-	if _, err := authz.RequireWorkshopRole(r2.Context(), pool, user.ID, workshopID, reviewerRoles...); err != nil {
-		writeAuthzErr(w, err)
-		return
-	}
-
-	var body reviewFactorBody
-	if err := json.NewDecoder(r2.Body).Decode(&body); err != nil {
-		response.Fail(w, response.CodeValidationError, "invalid request body")
-		return
-	}
-	var newState string
-	switch body.Action {
-	case "approve":
-		newState = "approved"
-	case "reject":
-		newState = "rejected"
-	default:
-		response.Fail(w, response.CodeValidationError, `action must be "approve" or "reject"`)
-		return
-	}
-
-	var currentState string
-	err := pool.QueryRow(r2.Context(), fmt.Sprintf(
-		`select state from public.%s where id = $1 and workshop_id = $2`, kind.Table),
-		objectID, workshopID).Scan(&currentState)
-	if errors.Is(err, pgx.ErrNoRows) {
-		response.Fail(w, response.CodeNotFound, "not found in this workshop")
-		return
-	}
-	if err != nil {
-		failDB(w, err)
-		return
-	}
-	if currentState == "draft" {
-		response.Fail(w, response.CodeInvalidStateTransition,
-			"This item is still a draft and has not been submitted for review.")
-		return
-	}
-
-	note := trimPtr(body.Note)
-	if newState == "rejected" && note == nil {
-		response.Fail(w, response.CodeValidationError, "A reason is required when rejecting.")
-		return
-	}
-
-	if _, err := pool.Exec(r2.Context(), fmt.Sprintf(
-		`update public.%s set state = $2, reviewed_by = $3, reviewed_at = now(), review_note = $4 where id = $1`,
-		kind.Table), objectID, newState, user.ID, note); err != nil {
-		failDB(w, err)
-		return
-	}
-
-	audit.Record(r2.Context(), pool, user.ID, kind.Key+"."+body.Action+"d", kind.Key, objectID,
-		currentState, newState, map[string]interface{}{"workshop_id": workshopID})
-	noteText := ""
-	if note != nil {
-		noteText = *note
-	}
-	NotifyReviewDecision(r2.Context(), pool, user.ID, kind.Label, kind.Key, objectID,
-		workshopID, newState, noteText)
-	response.OK(w, map[string]string{"id": objectID, "state": newState})
 }
 
 // ---- helpers ----

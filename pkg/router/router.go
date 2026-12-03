@@ -133,7 +133,9 @@ func New() http.Handler {
 			r.Post("/{id}/factors", handlers.CreateFactor)
 			r.Patch("/{id}/factors/{factorId}", handlers.UpdateFactor)
 			r.Delete("/{id}/factors/{factorId}", handlers.DeleteFactor)
-			r.Post("/{id}/factors/{factorId}/review", handlers.ReviewFactor)
+			// No /review route: approval was removed on 2026-12-03 (UAT a.iv)
+			// and publishing a report is the only gate left. The report's own
+			// /review below is that gate and stays.
 
 			// The capture board's hand-set order. "order" is a literal sitting
 			// where "{factorId}" also sits, so chi must resolve the literal
@@ -203,16 +205,19 @@ func New() http.Handler {
 			r.Get("/{id}/delivery", handlers.GetDeliveryBoard)
 			r.Get("/{id}/delivery/export/jira.csv", handlers.ExportDeliveryJira)
 			r.Put("/{id}/delivery/{objectId}", handlers.SetDeliveryState)
-			// The plan behind a card. A route of its own rather than the
-			// generic object PATCH, because that one freezes an APPROVED
-			// object — so the actions the room agreed were exactly the ones
-			// whose owner and dates could not be recorded. See SetDeliveryPlan.
+			// The plan behind a card. A route of its own rather than the generic
+			// object PATCH, which writes CONTENT: this one writes only the
+			// delivery group and refuses a title by name, so planning the work
+			// and rewriting what the work is stay separate actions with
+			// separate audit rows. (It was originally split off because
+			// UpdateObject froze an approved object, which stopped the agreed
+			// actions being planned at all; approval has gone, that reason with
+			// it, and the separation stands on its own.)
 			r.Put("/{id}/delivery/{objectId}/plan", handlers.SetDeliveryPlan)
 
-			// Every other reviewable object kind — syntheses, relationships,
-			// initiatives, insights, recommendations — shares one generic
-			// handler set dispatched on {kind}. See pkg/objects for the
-			// registry.
+			// Every other object kind — syntheses, relationships, initiatives,
+			// insights, recommendations — shares one generic handler set
+			// dispatched on {kind}. See pkg/objects for the registry.
 			//
 			// "order" sits where "{objectId}" sits, exactly as it does under
 			// /factors. There is no PUT on /{id}/{kind}/{objectId}, so the
@@ -224,7 +229,6 @@ func New() http.Handler {
 			r.Post("/{id}/{kind}", handlers.CreateObject)
 			r.Patch("/{id}/{kind}/{objectId}", handlers.UpdateObject)
 			r.Delete("/{id}/{kind}/{objectId}", handlers.DeleteObject)
-			r.Post("/{id}/{kind}/{objectId}/review", handlers.ReviewObject)
 			r.Put("/{id}/{kind}/{objectId}/weights/{weightKey}", handlers.SetWeight)
 		})
 	})

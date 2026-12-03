@@ -195,40 +195,42 @@ runSuite("defects", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
       "factors carry an author name, so a note can show initials without N round trips",
       moved?.created_by_name);
 
-    // A decided note is frozen: an approval refers to text somebody approved,
-    // in a category somebody approved it in.
-    await F("POST", `/workshops/${WS}/factors/${mover.data.id}/review`, { action: "approve" });
+    // ---- A WITHDRAWN NOTE IS FROZEN; NOTHING ELSE IS ------------------
+    //
+    // This block used to approve the note and assert that an approved note
+    // could be reworded but NOT recategorised — a real pair of rules until
+    // approval was removed (UAT a.iv, 2026-12-03). What replaced it is
+    // narrower and still worth pinning: `archived` freezes, because
+    // "Deduplicate and Fix" stores a merged note's before-state and editing
+    // it afterwards would make the undo restore text nobody wrote.
+    await c.query(`update public.factors set state = 'archived' where id = $1`,
+      [mover.data.id]);
     mv = await F("PATCH", `/workshops/${WS}/factors/${mover.data.id}`,
-      { category_key: "threat" });
-    r.ok(!mv.success, "an APPROVED note cannot be dragged elsewhere", mv.error?.message);
+      { title: "DEFECT probe edit after withdrawal" });
+    r.ok(!mv.success, "a WITHDRAWN note cannot be edited", mv.error?.message);
+    r.ok(/withdraw/i.test(mv.error?.message ?? ""),
+      "...and the refusal says why, rather than naming a review that no longer exists",
+      mv.error?.message);
 
-    // ---- a reviewed note is still CORRECTABLE, by a reviewer ----------
-    //
-    // UAT 2026-11-14: "Facilitators should be allowed to modify a note and
-    // make corrections." It was refused for everybody, so a typo on an
-    // approved note — one that reaches the exported report — had no fix short
-    // of rejecting the note and asking the room for it again.
-    //
-    // THE PAIR IS THE POINT. Rewording is allowed and recategorising is not,
-    // and the check above is what keeps the second from quietly following the
-    // first: "a reviewed note is editable" implemented carelessly unfreezes
-    // the drag too, and which panel a note was approved in is a decision
-    // rather than a correction.
+    // Restored, and now editable — the paired positive, so this cannot
+    // quietly become "nothing can ever be edited".
+    await c.query(`update public.factors set state = 'submitted' where id = $1`,
+      [mover.data.id]);
     const fixed = await F("PATCH", `/workshops/${WS}/factors/${mover.data.id}`,
-      { title: "DEFECT probe corrected after approval" });
-    r.ok(fixed.success, "a facilitator CAN reword an approved note", fixed.error?.message);
+      { title: "DEFECT probe corrected", category_key: "threat" });
+    r.ok(fixed.success,
+      "a facilitator can reword AND recategorise a live note — both freezes went with approval",
+      fixed.error?.message);
 
-    const stillApproved = (await F("GET", `/workshops/${WS}/factors`)).data
-      ?.find((f) => f.id === mover.data.id);
-    r.ok(
-      stillApproved?.state === "approved" &&
-        stillApproved?.title === "DEFECT probe corrected after approval",
-      "...and the correction does NOT re-open the review",
-      `${stillApproved?.state} / ${stillApproved?.title}`,
-    );
-
-    // The record must not quietly disagree with itself: somebody approved a
-    // specific wording, so the trail has to carry the wording they approved.
+    // ---- CORRECTING SOMEBODY ELSE'S NOTE IS STILL RECORDED ------------
+    //
+    // The audit row used to carry `corrected_after_review` and the previous
+    // wording, keyed on the note being decided. That key went, and the
+    // RECORD had to survive it: the real reason was never approval, it was
+    // that a facilitator rewording another person's note changes what
+    // somebody else put on the wall. So it is keyed on authorship now, and
+    // this probe's note was written by the facilitator's own account — so the
+    // metadata must NOT claim a correction by somebody else.
     const trail = await c.query(
       `select metadata from public.audit_events
        where object_id = $1 and action = 'factor.updated'
@@ -236,11 +238,9 @@ runSuite("defects", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
       [mover.data.id],
     );
     const meta = trail.rows[0]?.metadata ?? {};
-    r.ok(
-      meta.corrected_after_review === true && typeof meta.previous_title === "string",
-      "...and the audit row keeps what it used to say",
-      JSON.stringify(meta).slice(0, 120),
-    );
+    r.ok(meta.corrected_by_other !== true,
+      "...and editing your OWN note is not recorded as a correction by somebody else",
+      JSON.stringify(meta).slice(0, 120));
 
     // ---- 5: one bad id discarded every suggestion --------------------
     // The AI path itself needs a real API key, so what is checked here is the

@@ -55,7 +55,7 @@ function ExecutivePage() {
         {empty ? (
           <section className="console-panel p-6 text-center" data-build="live">
             <p className="text-sm text-muted-foreground">
-              Nothing has been approved yet. This page shows only reviewed conclusions, so it fills
+              Nothing has been recorded yet. This page aggregates across workshops, so it fills
               in as workshops reach their analysis stages.
             </p>
           </section>
@@ -103,7 +103,7 @@ function ExecutivePage() {
                 title="Risks"
                 subtitle="recorded against recommendations"
                 items={data.risks}
-                emptyNote="No risks have been recorded against approved recommendations."
+                emptyNote="No risks have been recorded against any recommendation."
               />
             </div>
 
@@ -118,7 +118,7 @@ function ExecutivePage() {
 
               <div className="space-y-4">
                 <section className="console-panel" data-build="live">
-                  <PanelHeading build="live" title="Trend" hint="approved insights over time" />
+                  <PanelHeading build="live" title="Trend" hint="insights over time" />
                   <div className="p-4">
                     {data.trend_note ? (
                       <p className="text-xs leading-relaxed text-muted-foreground">
@@ -167,7 +167,7 @@ function ExecutivePage() {
                             </span>
                           </div>
                           <p className="mt-0.5 font-mono text-[10px] text-muted-foreground">
-                            {p.stages_complete}/{p.stages_total} stages · {p.recommendations} approved
+                            {p.stages_complete}/{p.stages_total} stages · {p.recommendations}
                             recommendation{p.recommendations === 1 ? "" : "s"}
                           </p>
                         </Link>
@@ -204,7 +204,7 @@ function ItemPanel({
       <PanelHeading build="live" title={title} hint={subtitle} />
       {items.length === 0 ? (
         <p className="p-4 text-xs text-muted-foreground">
-          {emptyNote ?? "Nothing approved yet."}
+          {emptyNote ?? "Nothing recorded yet."}
         </p>
       ) : (
         <ul className="divide-y divide-border">

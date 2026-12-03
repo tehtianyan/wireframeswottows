@@ -273,35 +273,19 @@ function WorkshopOverview() {
 function StandingRows({ standing }: { standing: WorkshopStanding }) {
   const themeSpread = Object.entries(standing.themes_by_category);
   const actionStates = Object.entries(standing.actions_by_state);
-  const queues = Object.entries(standing.awaiting_review);
   const ownedActions = standing.actions.length - standing.actions_unowned;
   const plannedActions = standing.actions.filter((a) => a.planned).length;
 
-  if (
-    themeSpread.length === 0 &&
-    standing.actions.length === 0 &&
-    queues.length === 0 &&
-    standing.themes === 0
-  ) {
+  if (themeSpread.length === 0 && standing.actions.length === 0 && standing.themes === 0) {
     return null;
   }
 
   return (
     <>
-      {queues.length > 0 && (
-        <div className="border-t border-border p-3.5">
-          <p className="label-caps">Waiting on a decision</p>
-          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1.5">
-            {queues.map(([label, n]) => (
-              <span key={label} className="inline-flex items-center gap-1.5 text-xs">
-                {label}
-                <span className="font-mono text-amber-600 dark:text-amber-400">{n}</span>
-              </span>
-            ))}
-          </div>
-        </div>
-      )}
-
+      {/* "Waiting on a decision" stood here, one row per kind, driven by
+          `standing.awaiting_review`. It went with approval (UAT a.iv): every
+          object now rests at `submitted`, so the row would have listed the
+          whole workshop under a heading saying it was blocked. */}
       {standing.themes > 0 && (
         <div className="border-t border-border p-3.5">
           <p className="label-caps">
@@ -382,11 +366,6 @@ function SummaryPanels({ summary }: { summary: WorkshopSummary }) {
               <div key={c.kind} className="bg-background p-3.5">
                 <p className="font-mono text-2xl font-semibold tabular-nums">{c.total}</p>
                 <p className="label-caps mt-0.5">{c.label}</p>
-                {c.awaiting_review > 0 && (
-                  <p className="mt-0.5 font-mono text-[10px] text-amber-600 dark:text-amber-400">
-                    {c.awaiting_review} in review
-                  </p>
-                )}
               </div>
             ))}
             <div className="bg-background p-3.5">

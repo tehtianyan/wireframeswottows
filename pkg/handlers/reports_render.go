@@ -177,7 +177,7 @@ func attachWeights(ctx context.Context, pool *pgxpool.Pool, m *methodology.Metho
 	workshopID string, s *ReportSection, keys []string) error {
 
 	// Columns are declared from config before any row is looked at, because a
-	// table with nothing approved yet still has columns — and a report shown
+	// table with nothing in it yet still has columns — and a report shown
 	// mid-workshop is exactly when that happens.
 	defs := make([]*weights.Definition, 0, len(keys))
 	for _, key := range keys {
@@ -373,6 +373,14 @@ func groupByRelationshipType(ctx context.Context, pool *pgxpool.Pool, m *methodo
 	if state != "" {
 		args = append(args, state)
 		query += ` and fr.state = $2`
+	} else {
+		// NO STATE CONFIGURED MEANS "EVERYTHING THE ROOM STANDS BEHIND", NOT
+		// "EVERYTHING". Until approval was removed every configured section
+		// pinned `approved`, so this branch was unreachable and its absence
+		// of a filter cost nothing. Now it is the default — and without this
+		// a withdrawn item would appear in a published report, which is the
+		// one place content must not come back from.
+		query += ` and ` + objects.SQLVisible("fr")
 	}
 	query += ` order by fr.created_at`
 
@@ -430,6 +438,8 @@ func listFactorItems(ctx context.Context, pool *pgxpool.Pool, workshopID, state 
 	if state != "" {
 		args = append(args, state)
 		query += ` and f.state = $2`
+	} else {
+		query += ` and ` + objects.SQLVisible("f")
 	}
 	rows, err := pool.Query(ctx, query, args...)
 	if err != nil {
@@ -476,6 +486,8 @@ func listItems(ctx context.Context, pool *pgxpool.Pool, kindKey, workshopID, sta
 	if state != "" {
 		args = append(args, state)
 		query += ` and state = $2`
+	} else {
+		query += ` and ` + objects.SQLVisible("")
 	}
 	query += ` order by created_at`
 

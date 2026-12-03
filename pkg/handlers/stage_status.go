@@ -86,14 +86,14 @@ func loadStageCounts(
 	// methodology_factor_categories, so this joins rather than assuming a
 	// `category_key` column the API only ever exposed through a join.
 	//
-	// `archived` and `rejected` are excluded — a stage whose only notes were
+	// `archived` is excluded — a stage whose only notes were
 	// thrown away has nothing in it, and the capture board hides them for the
 	// same reason.
 	rows, err := pool.Query(ctx, `
 		select c.key, count(*)::int
 		from public.factors f
 		join public.methodology_factor_categories c on c.id = f.factor_category_id
-		where f.workshop_id = $1 and f.state not in ('archived', 'rejected')
+		where f.workshop_id = $1 and f.state <> 'archived'
 		group by c.key`, workshopID)
 	if err != nil {
 		return nil, err
@@ -121,7 +121,7 @@ func loadStageCounts(
 	for _, kind := range objects.All() {
 		var n int
 		q := fmt.Sprintf(`select count(*)::int from public.%s
-			where workshop_id = $1 and state not in ('archived', 'rejected')`, kind.Table)
+			where workshop_id = $1 and state <> 'archived'`, kind.Table)
 		if err := pool.QueryRow(ctx, q, workshopID).Scan(&n); err != nil {
 			return nil, err
 		}

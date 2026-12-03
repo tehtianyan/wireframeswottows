@@ -29,7 +29,6 @@ func TestRoutePrecedence(t *testing.T) {
 		{"POST", "/api/v1/workshops/abc/configure", "/api/v1/workshops/{id}/configure"},
 		{"POST", "/api/v1/workshops/abc/complete", "/api/v1/workshops/{id}/complete"},
 		{"PATCH", "/api/v1/workshops/abc/factors/f1", "/api/v1/workshops/{id}/factors/{factorId}"},
-		{"POST", "/api/v1/workshops/abc/factors/f1/review", "/api/v1/workshops/{id}/factors/{factorId}/review"},
 		{"PUT", "/api/v1/workshops/abc/factors/f1/vote", "/api/v1/workshops/{id}/factors/{factorId}/vote"},
 
 		// The capture board's hand-set order. "order" is a literal sitting at
@@ -150,6 +149,12 @@ func TestRoutePrecedence(t *testing.T) {
 		{"GET", "/api/v1/workshops/abc/reports/r1", "/api/v1/workshops/{id}/reports/{reportId}"},
 		{"PUT", "/api/v1/workshops/abc/reports/r1/sections", "/api/v1/workshops/{id}/reports/{reportId}/sections"},
 		{"PATCH", "/api/v1/workshops/abc/reports/r1/sections/s1", "/api/v1/workshops/{id}/reports/{reportId}/sections/{sectionId}"},
+		// THE REPORT'S REVIEW IS THE ONLY CONTENT GATE LEFT, so it is the one
+		// review route that must still resolve. The factor and object ones were
+		// removed with approval (UAT a.iv) and are asserted ABSENT below —
+		// which is a claim worth making explicitly, because a route that
+		// survives a handler deletion is a nil-pointer panic rather than a 404.
+		{"POST", "/api/v1/workshops/abc/reports/r1/review", "/api/v1/workshops/{id}/reports/{reportId}/review"},
 		{"POST", "/api/v1/workshops/abc/reports/r1/publish", "/api/v1/workshops/{id}/reports/{reportId}/publish"},
 		{"POST", "/api/v1/workshops/abc/reports/r1/versions", "/api/v1/workshops/{id}/reports/{reportId}/versions"},
 		{"GET", "/api/v1/workshops/abc/reports/r1/export.html", "/api/v1/workshops/{id}/reports/{reportId}/export.html"},
@@ -159,7 +164,6 @@ func TestRoutePrecedence(t *testing.T) {
 		{"POST", "/api/v1/workshops/abc/insights", "/api/v1/workshops/{id}/{kind}"},
 		{"GET", "/api/v1/workshops/abc/relationships", "/api/v1/workshops/{id}/{kind}"},
 		{"PATCH", "/api/v1/workshops/abc/recommendations/o1", "/api/v1/workshops/{id}/{kind}/{objectId}"},
-		{"POST", "/api/v1/workshops/abc/insights/o1/review", "/api/v1/workshops/{id}/{kind}/{objectId}/review"},
 
 		// Top-level catalogues.
 		{"GET", "/api/v1/methodologies", "/api/v1/methodologies"},
@@ -176,6 +180,32 @@ func TestRoutePrecedence(t *testing.T) {
 		}
 		if got := rctx.RoutePattern(); got != c.want {
 			t.Errorf("%s %s matched %q, want %q", c.method, c.path, got, c.want)
+		}
+	}
+}
+
+// TestContentReviewRoutesAreGone asserts the two routes approval removal took
+// away, as an ABSENCE rather than by their simply not being in the table above.
+//
+// A removed route is easy to leave half-removed, and the halves fail
+// differently: delete the handler and leave the route and Go will not build;
+// delete the route and leave a client calling it and the caller gets a 404 it
+// has no branch for. The table above would stay green either way, because a
+// case nobody wrote asserts nothing — the same reason `client_write_gaps` had
+// to assert its own scope. This states the claim.
+func TestContentReviewRoutesAreGone(t *testing.T) {
+	r := New()
+	gone := []struct{ method, path, what string }{
+		{"POST", "/api/v1/workshops/abc/factors/f1/review", "the factor Review Board"},
+		{"POST", "/api/v1/workshops/abc/insights/o1/review", "the object Review Board"},
+		{"POST", "/api/v1/workshops/abc/syntheses/s1/review", "the object Review Board"},
+	}
+	for _, c := range gone {
+		rctx := chi.NewRouteContext()
+		if r.(*chi.Mux).Match(rctx, c.method, c.path) {
+			t.Errorf("%s %s still routes (to %q) — %s was removed with approval "+
+				"on 2026-12-03 and publishing a report is the only gate left",
+				c.method, c.path, rctx.RoutePattern(), c.what)
 		}
 	}
 }

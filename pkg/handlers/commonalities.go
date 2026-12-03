@@ -100,7 +100,7 @@ const minCommonTermLen = 3
 func loadCommonalities(ctx context.Context, pool *pgxpool.Pool, userID string,
 	limit int) ([]Commonality, error) {
 
-	// Live content only. A rejected note is one the room decided against, and
+	// Live content only. A withdrawn note is one the room took back, and
 	// counting it would report the opposite of what the workshop concluded.
 	rows, err := pool.Query(ctx, `
 		select w.id::text, w.name, t.title
@@ -110,10 +110,10 @@ func loadCommonalities(ctx context.Context, pool *pgxpool.Pool, userID string,
 		     on wsm.workspace_id = w.workspace_id and wsm.user_id = $1
 		join (
 		  select workshop_id, title from public.syntheses
-		  where state in ('draft','submitted','approved') and title is not null
+		  where state <> 'archived' and title is not null
 		  union all
 		  select workshop_id, title from public.factors
-		  where state in ('draft','submitted','approved')
+		  where state <> 'archived'
 		) t on t.workshop_id = w.id
 		where w.status <> 'archived'`, userID)
 	if err != nil {

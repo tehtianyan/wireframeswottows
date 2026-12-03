@@ -245,7 +245,7 @@ const notFoundSentinel = "\x00notfound"
 
 // checkWeightTarget confirms the object belongs to this workshop — otherwise a
 // caller could weigh another workshop's objects through their own membership —
-// and refuses rejected ones.
+// and refuses withdrawn ones.
 func checkWeightTarget(r *http.Request, pool *pgxpool.Pool, table, objectID, workshopID string) string {
 	var state string
 	err := pool.QueryRow(r.Context(), fmt.Sprintf(
@@ -257,8 +257,10 @@ func checkWeightTarget(r *http.Request, pool *pgxpool.Pool, table, objectID, wor
 	if err != nil {
 		return err.Error()
 	}
-	if state == "rejected" {
-		return "Rejected items cannot be weighted."
+	// Same rule as voting, and for the same reason: a withdrawn item must not
+	// keep collecting a rating that is read as the group's judgement.
+	if state == objects.StateArchived {
+		return "This item has been withdrawn, so it cannot be rated."
 	}
 	return ""
 }

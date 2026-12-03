@@ -346,7 +346,7 @@ function DetailPanel({
                 Promote to knowledge
               </Button>
               <p className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
-                Only approved output can be promoted, and only an analyst may do it — curation is a
+                Withdrawn work cannot be promoted, and only an analyst may promote anything — curation is a
                 separate job from running the workshop.
               </p>
             </>

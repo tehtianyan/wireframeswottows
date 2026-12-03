@@ -130,7 +130,7 @@ export function useStageObjects(workshop: WorkshopDetail, stage: MethodologyStag
     cites.forEach((c, i) => {
       // Rejected evidence should not be citable — an insight resting on a
       // rejected theme is worse than one resting on nothing.
-      m.set(c, (poolQueries[i]?.data ?? []).filter((x) => x.state !== "rejected"));
+      m.set(c, (poolQueries[i]?.data ?? []).filter((x) => x.state !== "archived"));
     });
     return m;
   }, [cites, poolQueries]);

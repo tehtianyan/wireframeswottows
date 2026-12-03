@@ -7,7 +7,7 @@
 // changing, what should concern me, what opportunities are emerging, what
 // actions should we take.
 //
-// So this aggregates ACROSS workshops and shows only approved output —
+// So this aggregates ACROSS workshops and shows everything not withdrawn —
 // §10.6: "Executives should consume synthesized intelligence rather than raw
 // workshop outputs."
 //
@@ -32,24 +32,24 @@ import (
 )
 
 type ExecItem struct {
-	ID           string  `json:"id"`
-	Title        string  `json:"title"`
-	Body         string  `json:"body"`
-	WorkshopID   string  `json:"workshop_id"`
-	WorkshopName string  `json:"workshop_name"`
-	Extra        string  `json:"extra,omitempty"`
-	Evidence     int     `json:"evidence_count"`
-	Promoted     bool    `json:"promoted"`
-	CreatedAt    string  `json:"created_at"`
+	ID           string `json:"id"`
+	Title        string `json:"title"`
+	Body         string `json:"body"`
+	WorkshopID   string `json:"workshop_id"`
+	WorkshopName string `json:"workshop_name"`
+	Extra        string `json:"extra,omitempty"`
+	Evidence     int    `json:"evidence_count"`
+	Promoted     bool   `json:"promoted"`
+	CreatedAt    string `json:"created_at"`
 }
 
 type ExecPortfolio struct {
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	Status         string `json:"status"`
-	StagesComplete int    `json:"stages_complete"`
-	StagesTotal    int    `json:"stages_total"`
-	Recommendations int   `json:"recommendations"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Status          string `json:"status"`
+	StagesComplete  int    `json:"stages_complete"`
+	StagesTotal     int    `json:"stages_total"`
+	Recommendations int    `json:"recommendations"`
 }
 
 type ExecAlert struct {
@@ -64,17 +64,17 @@ type ExecTrend struct {
 }
 
 type ExecutiveBrief struct {
-	Workshops       int             `json:"workshops"`
-	Themes          []ExecItem      `json:"themes"`
-	Insights        []ExecItem      `json:"insights"`
-	Recommendations []ExecItem      `json:"recommendations"`
-	Risks           []ExecItem      `json:"risks"`
-	Alerts          []ExecAlert     `json:"alerts"`
-	Portfolio       []ExecPortfolio `json:"portfolio"`
-	Trend           []ExecTrend     `json:"trend"`
-	TrendNote       string          `json:"trend_note"`
-	PublishedReports int            `json:"published_reports"`
-	KnowledgeAssets  int            `json:"knowledge_assets"`
+	Workshops        int             `json:"workshops"`
+	Themes           []ExecItem      `json:"themes"`
+	Insights         []ExecItem      `json:"insights"`
+	Recommendations  []ExecItem      `json:"recommendations"`
+	Risks            []ExecItem      `json:"risks"`
+	Alerts           []ExecAlert     `json:"alerts"`
+	Portfolio        []ExecPortfolio `json:"portfolio"`
+	Trend            []ExecTrend     `json:"trend"`
+	TrendNote        string          `json:"trend_note"`
+	PublishedReports int             `json:"published_reports"`
+	KnowledgeAssets  int             `json:"knowledge_assets"`
 }
 
 // GetExecutiveBrief — GET /executive
@@ -134,7 +134,7 @@ func GetExecutiveBrief(w http.ResponseWriter, r *http.Request) {
 		join public.workshops w on w.id = o.workshop_id
 		join public.workshop_members wm on wm.workshop_id = w.id and wm.user_id = $1
 		join public.workspace_members wsm on wsm.workspace_id = w.workspace_id and wsm.user_id = $1
-		where o.state = 'approved' and coalesce(o.risks, '') <> ''
+		where o.state <> 'archived' and coalesce(o.risks, '') <> ''
 		order by o.created_at desc limit 6`, user.ID)
 	if err == nil {
 		for riskRows.Next() {
@@ -159,7 +159,7 @@ func GetExecutiveBrief(w http.ResponseWriter, r *http.Request) {
 	// panel, from the same function.
 	portRows, err := pool.Query(r2.Context(), `
 		select w.id::text, w.name, w.status,
-		       (select count(*) from public.recommendations rc where rc.workshop_id = w.id and rc.state = 'approved')
+		       (select count(*) from public.recommendations rc where rc.workshop_id = w.id and rc.state <> 'archived')
 		from public.workshops w
 		join public.workshop_members wm on wm.workshop_id = w.id and wm.user_id = $1
 		join public.workspace_members wsm on wsm.workspace_id = w.workspace_id and wsm.user_id = $1
@@ -197,7 +197,7 @@ func GetExecutiveBrief(w http.ResponseWriter, r *http.Request) {
 		join public.workshops w on w.id = o.workshop_id
 		join public.workshop_members wm on wm.workshop_id = w.id and wm.user_id = $1
 		join public.workspace_members wsm on wsm.workspace_id = w.workspace_id and wsm.user_id = $1
-		where o.state = 'approved'
+		where o.state <> 'archived'
 		group by date_trunc('month', o.created_at)
 		order by date_trunc('month', o.created_at) limit 12`, user.ID)
 	if err == nil {
@@ -214,7 +214,7 @@ func GetExecutiveBrief(w http.ResponseWriter, r *http.Request) {
 	case out.Workshops < 2:
 		out.TrendNote = "Trends need several workshops over time. There is not enough history yet to call a direction."
 	case len(out.Trend) < 2:
-		out.TrendNote = "Not enough months of approved insight to show a direction yet."
+		out.TrendNote = "Not enough months of insight to show a direction yet."
 	default:
 		out.TrendNote = ""
 	}
@@ -239,7 +239,7 @@ func GetExecutiveBrief(w http.ResponseWriter, r *http.Request) {
 	response.OK(w, out)
 }
 
-// execItems pulls approved objects of one kind across every workshop the
+// execItems pulls live objects of one kind across every workshop the
 // caller can see, ranked by how much evidence supports them.
 func execItems(r *http.Request, pool *pgxpool.Pool, userID, table, kind, evidenceExpr, extraExpr string,
 	limit int) ([]ExecItem, error) {
@@ -264,7 +264,7 @@ func execItems(r *http.Request, pool *pgxpool.Pool, userID, table, kind, evidenc
 		join public.workshop_members wm on wm.workshop_id = w.id and wm.user_id = $1
 		join public.workspace_members wsm on wsm.workspace_id = w.workspace_id and wsm.user_id = $1
 		left join public.knowledge_assets ka on ka.object_kind = $2 and ka.object_id = o.id
-		where o.state = 'approved'
+		where o.state <> 'archived'
 		order by %s
 		limit %d`, extra, evidenceExpr, table, order, limit), userID, kind)
 	if err != nil {
@@ -329,7 +329,7 @@ func executiveAlerts(r *http.Request, pool *pgxpool.Pool, userID string) []ExecA
 		})
 	}
 
-	// A published report citing something later rejected is exactly the sort
+	// A published report citing something later withdrawn is exactly the sort
 	// of thing a leader should know before quoting it.
 	// Scoped explicitly. report_stale_citations is a security_invoker view,
 	// but that gives NO protection here: Go connects as `postgres`, which
@@ -347,7 +347,7 @@ func executiveAlerts(r *http.Request, pool *pgxpool.Pool, userID string) []ExecA
 	if stale > 0 {
 		alerts = append(alerts, ExecAlert{
 			Severity: "attention",
-			Title:    fmt.Sprintf("%d published report%s cites evidence that was later rejected", stale, plural(stale)),
+			Title:    fmt.Sprintf("%d published report%s cites evidence that was later withdrawn", stale, plural(stale)),
 			Detail:   "The report itself is unchanged; consider publishing a new version.",
 		})
 	}

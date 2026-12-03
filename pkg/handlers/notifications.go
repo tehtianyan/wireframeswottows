@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -72,30 +71,15 @@ func Notify(ctx context.Context, pool *pgxpool.Pool, recipientID, actorID, notif
 	}
 }
 
-// NotifyReviewDecision tells an author what happened to their work.
-func NotifyReviewDecision(ctx context.Context, pool *pgxpool.Pool, actorID, kindLabel,
-	objectType, objectID, workshopID, newState, note string) {
-
-	var authorID *string
-	table, _ := tableForKind(objectType)
-	if table == "" {
-		return
-	}
-	if err := pool.QueryRow(ctx, fmt.Sprintf(
-		`select created_by::text from public.%s where id = $1`, table), objectID).Scan(&authorID); err != nil {
-		return
-	}
-	if authorID == nil {
-		return
-	}
-
-	verb := "approved"
-	if newState == "rejected" {
-		verb = "returned"
-	}
-	title := fmt.Sprintf("Your %s was %s", strings.ToLower(kindLabel), verb)
-	Notify(ctx, pool, *authorID, actorID, "review."+newState, title, note, objectType, objectID, workshopID)
-}
+// NotifyReviewDecision is GONE (2026-12-03). It told an author that their
+// factor, theme, insight or recommendation had been approved or returned —
+// App Spec §8.32's "a state transition generates an event, and the person who
+// should hear about it is the one whose work was decided on". Both of its
+// callers went with the review endpoints, so it became a function nothing
+// calls, which Go does not report. Deleted rather than left standing.
+//
+// The report's own review still notifies through NotifyWorkshop on publish,
+// which is the transition that now matters: publishing is the only gate.
 
 // NotifyWorkshop tells every member except the actor. Used sparingly — for
 // things that genuinely concern the whole workshop, like a published report.

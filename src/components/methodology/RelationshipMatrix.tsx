@@ -10,7 +10,6 @@ import { ObjectCard } from "./ObjectCard";
 import { useStageObjects } from "./useStageObjects";
 import { boardColumns } from "@/lib/grid";
 import {
-  canReview as roleCanReview,
   objectsApi,
   workshopsApi,
   type CitableKind,
@@ -82,7 +81,6 @@ export function RelationshipMatrix({
     enabled: Boolean(synthesisRoute),
   });
 
-  const reviewer = roleCanReview(workshop.my_role);
   const contributor = workshop.my_role === "facilitator" || workshop.my_role === "analyst";
 
   const categoryById = useMemo(
@@ -99,7 +97,7 @@ export function RelationshipMatrix({
     if (pairsKind === "synthesis") {
       const categoryKeyOf = new Map((factorsQuery.data ?? []).map((f) => [f.id, f.category_key]));
       return (themesQuery.data ?? [])
-        .filter((t) => t.state !== "rejected" && t.state !== "archived")
+        .filter((t) => t.state !== "archived")
         .map((t) => {
           // DISTINCT categories of the cited notes. `synthesis_factors` is
           // many-to-many, so a theme can hold notes from several categories
@@ -122,7 +120,7 @@ export function RelationshipMatrix({
         });
     }
     return (factorsQuery.data ?? [])
-      .filter((f) => f.state !== "rejected" && f.state !== "archived")
+      .filter((f) => f.state !== "archived")
       .map((f) => {
         const id = categoryIdByKey.get(f.category_key);
         return {
@@ -159,19 +157,6 @@ export function RelationshipMatrix({
     for (const t of themesQuery.data ?? []) m.set(t.id, t.title ?? "(untitled theme)");
     return m;
   }, [factorsQuery.data, themesQuery.data]);
-
-  const review = useMutation({
-    mutationFn: (v: { id: string; action: "approve" | "reject"; note?: string }) =>
-      objectsApi.review(workshop.id, kind!.route, v.id, {
-        action: v.action,
-        ...(v.note ? { note: v.note } : {}),
-      }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["objects", workshop.id] });
-      toast.success("Updated");
-    },
-    onError: (e: Error) => toast.error(e.message),
-  });
 
   const remove = useMutation({
     mutationFn: (id: string) => objectsApi.remove(workshop.id, kind!.route, id),
@@ -271,14 +256,8 @@ export function RelationshipMatrix({
                       kind={kind}
                       citable={allCitable}
                       canEdit={contributor}
-                      canReview={reviewer}
                       onDelete={() => remove.mutate(o.id)}
-                      onReview={(action) =>
-                        action === "approve"
-                          ? review.mutate({ id: o.id, action })
-                          : review.mutate({ id: o.id, action, note: "Rejected from the matrix view" })
-                      }
-                      isBusy={remove.isPending || review.isPending}
+                      isBusy={remove.isPending}
                       extraHeader={<EndpointTrail object={o} labelById={labelById} />}
                     />
                   ))}

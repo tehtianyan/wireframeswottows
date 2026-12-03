@@ -46,11 +46,11 @@ var curatorRoles = []string{"analyst"}
 // that carry their text. Reports are included per §6.15's search categories
 // even though they are not an object-registry kind.
 type searchableKind struct {
-	Kind       string
-	Table      string
-	TitleCol   string
-	BodyCol    string
-	HasState   bool
+	Kind     string
+	Table    string
+	TitleCol string
+	BodyCol  string
+	HasState bool
 }
 
 func searchableKinds() []searchableKind {
@@ -227,7 +227,7 @@ type TraceNode struct {
 }
 
 type TraceResult struct {
-	Root TraceNode              `json:"root"`
+	Root TraceNode `json:"root"`
 	// Levels maps a cited kind to the objects at that level, walked through
 	// the registry's own evidence links.
 	Levels map[string][]TraceNode `json:"levels"`
@@ -465,8 +465,22 @@ type promoteBody struct {
 
 // PromoteKnowledge — POST /knowledge/assets
 //
-// §8.31: only reviewed output is worth remembering, so an object must be
-// approved (or a report published) before it can become a candidate.
+// §8.31 asks for DELIBERATE promotion, and it still is — what changed is the
+// test of readiness.
+//
+// It used to require the object be `approved` (or a report `published`). With
+// approval removed (UAT a.iv) that test would refuse everything: no object can
+// reach `approved` any more, so the only promotable thing left would have been
+// a published report and §8.31's whole mechanism would have gone quiet without
+// a single error anybody could see. **An endpoint that can no longer succeed
+// is worse than one that was never built.**
+//
+// What survives is the part that was always the real safeguard, and it is
+// untouched: promotion is an explicit act by an ANALYST (§3.23's permission
+// table denies Curate to the facilitator — separation of duties), it is
+// audited, and `knowledge_assets` still goes candidate → published. Withdrawn
+// work is refused, because promoting something the room took off the wall is
+// the one case that would put a retracted finding into organisational memory.
 func PromoteKnowledge(w http.ResponseWriter, r *http.Request) {
 	r2, ok := httpctx.RequireAuth(w, r)
 	if !ok {
@@ -496,9 +510,12 @@ func PromoteKnowledge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if state != "approved" && state != "published" {
+	// `archived` is the object lifecycle's withdrawal; `rejected` is the
+	// report's, which keeps its own states because publishing is the only gate
+	// left. Both are named, so this one test serves both vocabularies.
+	if state == objects.StateArchived || state == "rejected" {
 		response.Fail(w, response.CodeInvalidStateTransition,
-			"Only approved output can become organizational knowledge.")
+			"This has been withdrawn, so it cannot become organizational knowledge.")
 		return
 	}
 

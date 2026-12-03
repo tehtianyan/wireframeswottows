@@ -131,12 +131,22 @@ runSuite("standing", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
         " still on the old schema");
     r.ok(prompts.rows.every((row) => row.output_kind === "narrative"),
       "...and it stays something to READ, not suggestions to accept");
-    // THE DOUBLE COUNT THIS PROMPT HAD TO BE TOLD ABOUT. A real run reported
-    // "2 strength factors awaiting review" AND "2 notes awaiting review" —
-    // the same two items — and a facilitator reading both would act as
-    // though four were waiting.
-    r.ok(prompts.rows.every((row) => /awaiting_review is the ONLY authority/i.test(row.prompt_template)),
-      "...and names one authority for the review queues, so items are not counted twice");
+    // THERE IS NO REVIEW QUEUE, AND THE PROMPT HAS TO SAY SO.
+    //
+    // It used to name awaiting_review as the one authority on what was
+    // waiting, because a real run had reported "2 strength factors awaiting
+    // review" AND "2 notes awaiting review" — the same two items, read as
+    // four. That field left the context with approval (UAT a.iv), so the
+    // paragraph had to go: a model told to rely on an absent key does not
+    // report an absence, it infers the queue from the factor list, which is
+    // the very double count the paragraph existed to stop.
+    r.ok(prompts.rows.every((row) => /no review queue/i.test(row.prompt_template)),
+      "...and tells the model there is no review queue, so it does not invent one");
+    r.ok(prompts.rows.every((row) => !/awaiting_review/.test(row.prompt_template)),
+      "...and no longer names a context key the server stopped sending");
+    // The count-each-thing-once instruction is the half that still applies.
+    r.ok(prompts.rows.every((row) => /count each thing ONCE/i.test(row.prompt_template)),
+      "...while keeping the instruction to count each item once");
 
     // ================================================================
     r.section("what keeps coming up across workshops");

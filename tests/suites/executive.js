@@ -11,7 +11,7 @@ runSuite("executive", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
   const { facilitator: F, executive: E } = await clients(baseUrl, ["facilitator", "executive"]);
 
   try {
-    r.section("unapproved work does not reach the executive brief");
+    r.section("the brief aggregates what the room stands behind");
     const factors = (await F("GET", `/workshops/${WS}/factors`)).data;
     const syn = await F("POST", `/workshops/${WS}/syntheses`, {
       title: "EXEC theme", description: "seeded",
@@ -26,22 +26,29 @@ runSuite("executive", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
       evidence: { insight: [ins.data.id] },
     });
 
-    const beforeApproval = await F("GET", "/executive");
-    r.ok(!beforeApproval.data.insights.some((i) => i.title === "EXEC insight"),
-      "a submitted insight is absent from the brief");
-    r.ok(!beforeApproval.data.recommendations.some((i) => i.title === "EXEC recommendation"),
-      "a submitted recommendation is absent too");
-
-    r.section("approved work appears");
-    for (const [route, id] of [["syntheses", syn.data.id], ["insights", ins.data.id],
-                               ["recommendations", rec.data.id]]) {
-      await F("POST", `/workshops/${WS}/${route}/${id}/review`, { action: "approve" });
-    }
-
+    r.section("live work appears; withdrawn work does not");
+    //
+    // THIS PAIR USED TO BE THE OTHER WAY ROUND. The brief showed approved
+    // output only, so a submitted insight was asserted ABSENT. a.iv removed
+    // approval and this was one of the four named surfaces that had to start
+    // showing everything not withdrawn — otherwise the page would have been
+    // permanently empty, since nothing can be approved.
     const brief = await F("GET", "/executive");
     r.ok(brief.success, "executive brief loads", brief.error?.message);
-    r.ok(brief.data.themes.some((t) => t.title === "EXEC theme"), "the approved theme appears");
-    r.ok(brief.data.insights.some((i) => i.title === "EXEC insight"), "the approved insight appears");
+    r.ok(brief.data.themes.some((t) => t.title === "EXEC theme"), "the theme appears");
+    r.ok(brief.data.insights.some((i) => i.title === "EXEC insight"), "the insight appears");
+    r.ok(brief.data.recommendations.some((i) => i.title === "EXEC recommendation"),
+      "and so does the recommendation");
+
+    // THE NEGATIVE IS WHAT MAKES THE THREE ABOVE MEAN ANYTHING. Without it,
+    // "everything appears" would pass just as happily if the page applied no
+    // filter at all — and a withdrawn finding reaching an executive is the
+    // one case that matters.
+    await c.query(`update public.insights set state = 'archived' where id = $1`, [ins.data.id]);
+    const afterWithdrawal = await F("GET", "/executive");
+    r.ok(!afterWithdrawal.data.insights.some((i) => i.title === "EXEC insight"),
+      "a WITHDRAWN insight drops out of the brief");
+    await c.query(`update public.insights set state = 'submitted' where id = $1`, [ins.data.id]);
 
     const topRec = brief.data.recommendations[0];
     r.ok(topRec?.title === "EXEC recommendation",

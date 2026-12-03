@@ -1,4 +1,4 @@
-import { Check, Loader2, Pencil, Trash2, X } from "lucide-react";
+import { Loader2, Pencil, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { FactorStatePill } from "./FactorCard";
@@ -14,10 +14,8 @@ export function ObjectCard({
   kind,
   citable,
   canEdit,
-  canReview,
   onEdit,
   onDelete,
-  onReview,
   isBusy,
   extraHeader,
   aiActions,
@@ -27,10 +25,8 @@ export function ObjectCard({
   /** Lookup for resolving cited ids to labels. */
   citable: Map<string, CitableItem>;
   canEdit: boolean;
-  canReview: boolean;
   onEdit?: () => void;
   onDelete?: () => void;
-  onReview?: (action: "approve" | "reject") => void;
   isBusy?: boolean;
   extraHeader?: React.ReactNode;
   /**
@@ -40,7 +36,8 @@ export function ObjectCard({
    */
   aiActions?: React.ReactNode;
 }) {
-  const decided = object.state === "approved" || object.state === "rejected";
+  // Only withdrawal freezes an object now — see StickyNote for the argument.
+  const withdrawn = object.state === "archived";
   const citedEntries = Object.entries(object.evidence).filter(([, ids]) => (ids ?? []).length > 0);
 
   return (
@@ -88,12 +85,6 @@ export function ObjectCard({
             </div>
           )}
 
-          {object.review_note && (
-            <p className="mt-1.5 border-l-2 border-border pl-2 text-xs italic text-muted-foreground">
-              Reviewer note: {object.review_note}
-            </p>
-          )}
-
           <p className="mt-1.5 font-mono text-[10px] text-muted-foreground">
             {new Date(object.created_at).toLocaleDateString()}
           </p>
@@ -102,36 +93,16 @@ export function ObjectCard({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          {canReview && object.state === "submitted" && onReview && (
-            <>
-              <Button
-                size="icon"
-                variant="ghost"
-                className="size-7 text-muted-foreground hover:text-emerald-600"
-                onClick={() => onReview("approve")}
-                disabled={isBusy}
-                aria-label={`Approve ${object.title ?? kind.label}`}
-              >
-                <Check className="size-4" />
-              </Button>
-              <Button
-                size="icon"
-                variant="ghost"
-                className="size-7 text-muted-foreground hover:text-destructive"
-                onClick={() => onReview("reject")}
-                disabled={isBusy}
-                aria-label={`Reject ${object.title ?? kind.label}`}
-              >
-                <X className="size-4" />
-              </Button>
-            </>
-          )}
-          {canEdit && !decided && onEdit && (
+          {/* The approve/reject pair stood here. Removed with approval (UAT
+              a.iv, 2026-12-03): publishing a report is now the only gate on
+              what reaches an executive, so there is no per-object decision
+              for a card to offer. */}
+          {canEdit && !withdrawn && onEdit && (
             <Button size="icon" variant="ghost" className="size-7" onClick={onEdit} aria-label="Edit">
               <Pencil className="size-3.5" />
             </Button>
           )}
-          {canEdit && object.state !== "approved" && onDelete && (
+          {canEdit && !withdrawn && onDelete && (
             <Button
               size="icon"
               variant="ghost"

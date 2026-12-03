@@ -11,11 +11,24 @@ import type { Factor, FactorCategory, FactorState } from "@/lib/api";
 // prioritization all render this. Which controls appear is decided by the
 // caller's props, not by the factor's methodology.
 
-const STATE_STYLES: Record<FactorState, { label: string; className: string }> = {
+/**
+ * The states that get a badge — and `submitted` deliberately does not.
+ *
+ * IT USED TO SAY "IN REVIEW", IN AMBER, ON EVERY NOTE. That was right while
+ * there was a Review Board to clear: the pill answered "is this note still
+ * open?". With approval removed (UAT a.iv) `submitted` is the resting state,
+ * so the badge would appear on every note, every theme and every action in
+ * every workshop — and a badge that cannot vary says nothing while looking
+ * like it says something. It is the same reason the dashboard's
+ * `awaiting_my_review` count came out rather than being left reading zero.
+ *
+ * Two states still mean something and still show: `draft`, which is work not
+ * yet shared, and `archived`, which is work withdrawn — and that one has to
+ * be visible, because "Deduplicate and Fix" folding a duplicate away is the
+ * thing somebody may want to undo.
+ */
+const STATE_STYLES: Partial<Record<FactorState, { label: string; className: string }>> = {
   draft: { label: "Draft", className: "border-border text-muted-foreground" },
-  submitted: { label: "In review", className: "border-amber-500/40 text-amber-600 dark:text-amber-400" },
-  approved: { label: "Approved", className: "border-emerald-500/40 text-emerald-600 dark:text-emerald-400" },
-  rejected: { label: "Rejected", className: "border-destructive/40 text-destructive" },
   // A note "Deduplicate and Fix" folded into a near-duplicate. Kept rather than
   // deleted so the merge can be undone; the label says what happened to it.
   archived: { label: "Merged", className: "border-border text-muted-foreground" },
@@ -37,14 +50,21 @@ export function FactorStatePill({
    * wall. It also crowded the footer until the delete icon sat over the
    * expand control and swallowed its clicks.
    *
-   * On a wall the pill answers one question — is this note still open? — and
-   * a coloured dot answers it from across the room better than a word that
-   * has to be read. The word stays in the `title`, and the full pill is still
-   * what the Review Board shows, where the decision is actually made.
+   * On a wall the pill answers one question, and a coloured dot answers it
+   * from across the room better than a word that has to be read. The word
+   * stays in the `title`.
+   *
+   * Since approval was removed this only ever draws for a draft or a merged
+   * note, so on a normal board there is now no pill at all — which is what
+   * gives the note's text back the third of the tile the "IN REVIEW" badge
+   * was taking.
    */
   compact?: boolean;
 }) {
+  // RENDERS NOTHING for a state that carries no meaning, rather than an empty
+  // bordered box. A `submitted` note is simply a note.
   const s = STATE_STYLES[state];
+  if (!s) return null;
   if (compact) {
     return (
       <span
@@ -98,9 +118,11 @@ export function FactorCard({
   const [title, setTitle] = useState(factor.title);
   const [description, setDescription] = useState(factor.description ?? "");
 
-  // A decided factor is frozen: an approval has to refer to text somebody
-  // actually approved. The API enforces this too.
-  const editable = canEdit && factor.state !== "approved" && factor.state !== "rejected";
+  // Only a WITHDRAWN factor is frozen now, and that rule is about undo
+  // rather than governance: "Deduplicate and Fix" stores a merged note's
+  // before-state, so editing it afterwards would make the undo restore text
+  // nobody wrote. The API enforces this too.
+  const editable = canEdit && factor.state !== "archived";
 
   function save() {
     if (!title.trim() || !onSave) return;
@@ -158,11 +180,6 @@ export function FactorCard({
           <p className="text-sm font-medium">{factor.title}</p>
           {factor.description && (
             <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{factor.description}</p>
-          )}
-          {factor.review_note && (
-            <p className="mt-1.5 border-l-2 border-border pl-2 text-xs italic text-muted-foreground">
-              Reviewer note: {factor.review_note}
-            </p>
           )}
           <p className="mt-1.5 font-mono text-[10px] text-muted-foreground">
             {new Date(factor.created_at).toLocaleDateString()} · {factor.votes} vote

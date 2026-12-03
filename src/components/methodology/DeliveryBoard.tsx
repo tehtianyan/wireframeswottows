@@ -425,14 +425,13 @@ function Card({
         ) : ratingsKnown ? (
           <span className="font-mono text-[10px] text-muted-foreground">not yet rated</span>
         ) : null}
-        {/* UNAGREED WORK SAYS SO. An action nobody has approved looks exactly
-            like one the room signed off, and on a delivery board that reads as
-            a commitment. */}
-        {item.object_state !== "approved" && (
-          <span className="rounded-sm border border-warning/40 px-1.5 py-0.5 font-mono text-[10px] uppercase text-warning">
-            {item.object_state}
-          </span>
-        )}
+        {/* The "unagreed work says so" chip stood here, drawn whenever the
+            action was not `approved`. With approval removed every action
+            rests at `submitted`, so it would have put a warning-coloured
+            badge on every card on the board — the same defect as "not yet
+            approved" on every row of the Jira export, and as "not yet rated"
+            over work the room had rated. `object_state` is no longer sent at
+            all. */}
       </div>
 
       {/* ONLY WHAT HAS BEEN FILLED IN. An empty "Owner: —" on every card

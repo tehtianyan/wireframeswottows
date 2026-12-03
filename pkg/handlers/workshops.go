@@ -5,6 +5,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -19,16 +20,16 @@ import (
 )
 
 type Workshop struct {
-	ID                   string  `json:"id"`
-	WorkspaceID          string  `json:"workspace_id"`
-	MethodologyID        string  `json:"methodology_id"`
-	Name                 string  `json:"name"`
-	Description          *string `json:"description"`
-	Objective            *string `json:"objective"`
-	FacilitatorID        *string `json:"facilitator_id"`
-	Status               string  `json:"status"`
-	VotesPerParticipant  int     `json:"votes_per_participant"`
-	CreatedAt            string  `json:"created_at"`
+	ID                  string  `json:"id"`
+	WorkspaceID         string  `json:"workspace_id"`
+	MethodologyID       string  `json:"methodology_id"`
+	Name                string  `json:"name"`
+	Description         *string `json:"description"`
+	Objective           *string `json:"objective"`
+	FacilitatorID       *string `json:"facilitator_id"`
+	Status              string  `json:"status"`
+	VotesPerParticipant int     `json:"votes_per_participant"`
+	CreatedAt           string  `json:"created_at"`
 }
 
 type WorkshopDetail struct {
@@ -138,11 +139,11 @@ func GetWorkshop(w http.ResponseWriter, r *http.Request) {
 }
 
 type createWorkshopBody struct {
-	WorkspaceID     string  `json:"workspace_id"`
-	Name            string  `json:"name"`
-	Description     *string `json:"description"`
-	Objective       *string `json:"objective"`
-	MethodologyKey  string  `json:"methodology_key"`
+	WorkspaceID    string  `json:"workspace_id"`
+	Name           string  `json:"name"`
+	Description    *string `json:"description"`
+	Objective      *string `json:"objective"`
+	MethodologyKey string  `json:"methodology_key"`
 }
 
 // CreateWorkshop — App Spec §3.16: Administrator/Facilitator only.
@@ -310,9 +311,28 @@ func TransitionWorkshop(toStatusOverride string) http.HandlerFunc {
 	}
 }
 
-// CompleteWorkshop enforces the §8.30 hard gate: all activities completed AND
-// syntheses approved AND insights approved AND recommendations approved AND
-// a report published.
+// CompleteWorkshop enforces the §8.30 hard gate, as it now stands: every
+// activity completed AND a report published.
+//
+// THE THREE APPROVAL CLAUSES ARE GONE, AND THE GATE IS STRONGER FOR IT.
+// §8.30 originally also required every synthesis, insight and recommendation
+// to be approved. Leaving those in would have made the gate IMPOSSIBLE to
+// pass — no object can reach `approved` any more, so any workshop with a
+// single theme in it could never be completed, and the refusal would have
+// named a state nothing can reach and a Review Board that no longer exists.
+//
+// This is the same trap §8.30 fell into once before, which is why it is worth
+// spelling out: the clauses used to compare against `state = 'review'`, a
+// value an earlier migration had removed, so they could never match and the
+// gate silently checked nothing for months. A condition that cannot be
+// satisfied and a condition that cannot fail are the same bug wearing
+// different clothes.
+//
+// What remains is a real gate and the one the product now rests on: the room
+// has marked every stage finished (a facilitator's attributed decision), and
+// a report has been PUBLISHED — which is facilitator-only and writes an
+// immutable snapshot. Publishing being the only gate is exactly the decision
+// a.iv took.
 func CompleteWorkshop(w http.ResponseWriter, r *http.Request) {
 	r2, ok := httpctx.RequireAuth(w, r)
 	if !ok {
@@ -340,26 +360,23 @@ func CompleteWorkshop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// These three checks were comparing against state = 'review', a value the
-	// Phase 2 migration removed when it unified the governance vocabulary onto
-	// draft|submitted|approved|rejected|archived. They could therefore never
-	// match, and the §8.30 gate silently stopped checking for unapproved
-	// content — masked only because no report could be published yet. Phase 4
-	// removes that mask, so this has to be right now.
-	//
-	// `state <> 'approved'` is the correct test: it catches draft and
-	// submitted, while archived and rejected content is deliberately excluded
-	// from the count below by not blocking on it.
-	var incompleteActivities, unapprovedSyntheses, unapprovedInsights, unapprovedRecs, publishedReports int
+	var incompleteActivities, publishedReports int
 	pool.QueryRow(r2.Context(), `select count(*) from public.activities where workshop_id = $1 and status <> 'completed'`, id).Scan(&incompleteActivities)
-	pool.QueryRow(r2.Context(), `select count(*) from public.syntheses where workshop_id = $1 and state in ('draft','submitted')`, id).Scan(&unapprovedSyntheses)
-	pool.QueryRow(r2.Context(), `select count(*) from public.insights where workshop_id = $1 and state in ('draft','submitted')`, id).Scan(&unapprovedInsights)
-	pool.QueryRow(r2.Context(), `select count(*) from public.recommendations where workshop_id = $1 and state in ('draft','submitted')`, id).Scan(&unapprovedRecs)
 	pool.QueryRow(r2.Context(), `select count(*) from public.reports where workshop_id = $1 and state = 'published'`, id).Scan(&publishedReports)
 
-	if incompleteActivities > 0 || unapprovedSyntheses > 0 || unapprovedInsights > 0 || unapprovedRecs > 0 || publishedReports == 0 {
+	// TWO REASONS, NAMED SEPARATELY. The single sentence this replaces listed
+	// every condition at once, so a facilitator with one unfinished stage and
+	// a published report read a paragraph about approvals and had to work out
+	// which clause applied to them.
+	if incompleteActivities > 0 {
+		response.Fail(w, response.CodeInvalidStateTransition, fmt.Sprintf(
+			"%d stage%s not yet marked complete. Finish those first.",
+			incompleteActivities, plural(incompleteActivities)))
+		return
+	}
+	if publishedReports == 0 {
 		response.Fail(w, response.CodeInvalidStateTransition,
-			"workshop is not ready to complete: all activities must be completed, all syntheses/insights/recommendations approved, and a report published")
+			"No report has been published yet. Publishing one is what closes a workshop.")
 		return
 	}
 

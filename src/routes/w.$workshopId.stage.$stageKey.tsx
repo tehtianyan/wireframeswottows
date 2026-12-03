@@ -5,7 +5,6 @@ import { StageShell } from "@/components/methodology/StageShell";
 import { CaptureCanvas } from "@/components/methodology/CaptureCanvas";
 import { CaptureBoard } from "@/components/methodology/CaptureBoard";
 import { PrioritizationGrid } from "@/components/methodology/PrioritizationGrid";
-import { ReviewBoard } from "@/components/methodology/ReviewBoard";
 import { EvidenceBoard } from "@/components/methodology/EvidenceBoard";
 import { RelationshipMatrix } from "@/components/methodology/RelationshipMatrix";
 import { TowsMatrix } from "@/components/methodology/TowsMatrix";
@@ -16,10 +15,13 @@ import { DeliveryBoard } from "@/components/methodology/DeliveryBoard";
 import { workshopsApi, type MethodologyStage } from "@/lib/api";
 import { useCurrentPerson } from "@/lib/useCurrentPerson";
 
-// Search params are the stage's own view mode. `validateSearch` must return a
-// key only when it is set — returning `{ mode: undefined }` widens the type
-// and breaks every other <Link> in the app.
-type StageSearch = { mode?: "review" };
+// NO SEARCH PARAMS. `?mode=review` was the Review Board, which went with
+// approval (UAT a.iv, 2026-12-03). The param is removed rather than left
+// validating: a URL that still parses would render the shell with a "Back to
+// stage" control over the ordinary stage, which reads as the feature
+// half-working rather than gone. An old bookmark now lands on the stage
+// itself, which is the right place.
+type StageSearch = Record<never, never>;
 
 // Guidance is per stage TYPE, not per methodology — it describes what the
 // step is for in methodology-neutral terms. Anything methodology-specific
@@ -38,7 +40,7 @@ const GUIDANCE: Record<string, string> = {
   recommend:
     "Turn insights into things to do. Each recommendation cites the insights behind it, so a reader can follow any action back to the evidence.",
   report:
-    "Assemble the workshop into a report. Sections come from the methodology, and you can reorder or exclude them. Publishing freezes the content so the report stays true to what was approved at the time.",
+    "Assemble the workshop into a report. Sections come from the methodology, and you can reorder or exclude them. Publishing freezes the content so the report stays true to what the workshop said at the time — and publishing is the one decision that puts this in front of an executive.",
 };
 
 // Returns `{}` rather than `{ guidance: undefined }`, which
@@ -60,15 +62,13 @@ function guidanceFor(stage: MethodologyStage): { guidance?: string } {
 }
 
 export const Route = createFileRoute("/w/$workshopId/stage/$stageKey")({
-  validateSearch: (search: Record<string, unknown>): StageSearch =>
-    search["mode"] === "review" ? { mode: "review" } : {},
+  validateSearch: (): StageSearch => ({}),
   component: StagePage,
 });
 
 function StagePage() {
   const me = useCurrentPerson();
   const { workshopId, stageKey } = Route.useParams();
-  const { mode } = Route.useSearch();
 
   const workshopQuery = useQuery({
     queryKey: ["workshop", workshopId],
@@ -96,22 +96,6 @@ function StagePage() {
   const category = categoryKey
     ? workshop.methodology.factor_categories.find((c) => c.key === categoryKey)
     : undefined;
-
-  // Review Mode is a property of every workspace in the wireframe spec, not a
-  // stage of its own — so it is a view mode here rather than a stage_type.
-  if (mode === "review") {
-    return (
-      <StageShell
-        workshop={workshop}
-        stage={stage}
-        {...(category ? { category } : {})}
-        reviewMode
-        guidance="Approve the factors that belong in the analysis and reject the ones that don't. A rejection must say why; the reason stays attached to the factor."
-      >
-        <ReviewBoard workshopId={workshop.id} methodology={workshop.methodology} myRole={workshop.my_role} />
-      </StageShell>
-    );
-  }
 
   switch (stage.stage_type) {
     case "capture": {

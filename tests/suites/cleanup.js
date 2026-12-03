@@ -220,17 +220,28 @@ runSuite("cleanup", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
         reason: "clarity",
       },
     ]);
-    await F("POST", `/workshops/${WS}/factors/${frozen}/review`, { action: "approve" });
+    // WITHDRAWN, NOT APPROVED (UAT a.iv, 2026-12-03). This used to approve
+    // the note, on the rule that an approval must keep meaning the text that
+    // was approved. Approval is gone; what still freezes an undo is
+    // withdrawal, because quietly rewording a note the room has taken off the
+    // wall restores text into something nobody can see. Written directly,
+    // since there is no endpoint that archives a single factor.
+    await c.query(`update public.factors set state = 'archived' where id = $1`, [frozen]);
 
     const frozenChanges = (await F("GET", `/workshops/${WS}/cleanup/runs`)).data.find(
       (x) => x.id === frozenRun,
     ).changes;
     const refused = await F("POST", `/workshops/${WS}/cleanup/changes/${frozenChanges[0].id}/undo`, {});
     r.ok(!refused.success && refused.status === 409,
-      "undoing into an approved note is refused — an approval must keep meaning the text that was approved",
+      "undoing into a WITHDRAWN note is refused — the undo would restore text nobody can see",
       refused.error?.message);
-    r.ok(/Review Board/.test(refused.error?.message ?? ""),
-      "and it says where to make the correction instead", refused.error?.message);
+    // The message must not name the Review Board, which no longer exists.
+    // Same rule as `explainMailFailure`: a refusal that names the wrong cause
+    // sends somebody to fix something that is not broken.
+    r.ok(/withdraw/i.test(refused.error?.message ?? "")
+      && !/Review Board/i.test(refused.error?.message ?? ""),
+      "and it says why, without naming a Review Board that is gone",
+      refused.error?.message);
 
     const runRefused = await F("POST", `/workshops/${WS}/cleanup/runs/${frozenRun}/undo`, {});
     r.ok(runRefused.success && runRefused.data.undone === 0 && runRefused.data.refused.length === 1,

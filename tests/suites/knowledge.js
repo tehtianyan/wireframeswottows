@@ -10,6 +10,8 @@ runSuite("knowledge", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
   const { facilitator: F, analyst: A, participant: P } = await clients(baseUrl, ["facilitator", "analyst", "participant"]);
 
   const seeded = [];
+  // The report published to exercise the one remaining §8.32 transition.
+  let publishedReport = null;
   let priorRoles = [];
   let assetId = null;
 
@@ -70,11 +72,25 @@ runSuite("knowledge", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
     r.ok(related.success && related.data.some(n => n.object_id === ins2.data.id),
       'related finds an insight sharing the same theme', related.data && related.data.length + ' related');
     r.section('promotion is deliberate (spec 8.31)');
-    const tooEarly = await A('POST', '/knowledge/assets',
+    //
+    // IT USED TO REQUIRE APPROVAL AND THAT WOULD NOW REFUSE EVERYTHING.
+    // §8.31 asks for deliberate promotion; the readiness test was "approved
+    // or published", and with approval removed (UAT a.iv) no object can reach
+    // it — so the endpoint would have been unable to succeed and §8.31's whole
+    // mechanism would have gone quiet with no error anybody could see.
+    //
+    // What survives is what was always the real safeguard, and it is asserted
+    // below unchanged: promotion is an explicit act, by an ANALYST and not a
+    // facilitator (§3.23's separation of duties), audited, candidate first.
+    // The one refusal left is WITHDRAWN work, which is the case that would
+    // put a retracted finding into organisational memory.
+    await c.query(`update public.insights set state = 'archived' where id = $1`, [ins.data.id]);
+    const withdrawn = await A('POST', '/knowledge/assets',
       { object_kind: 'insight', object_id: ins.data.id });
-    r.ok(!tooEarly.success, 'unapproved output cannot be promoted', tooEarly.error && tooEarly.error.message);
-
-    await F('POST', `/workshops/${WS}/insights/${ins.data.id}/review`, { action: 'approve' });
+    r.ok(!withdrawn.success && /withdrawn/i.test(withdrawn.error?.message ?? ''),
+      'WITHDRAWN output cannot be promoted, and the refusal says why',
+      withdrawn.error && withdrawn.error.message);
+    await c.query(`update public.insights set state = 'submitted' where id = $1`, [ins.data.id]);
 
     const byFacilitator = await F('POST', '/knowledge/assets',
       { object_kind: 'insight', object_id: ins.data.id });
@@ -102,28 +118,38 @@ runSuite("knowledge", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
     r.ok(promotedSearch.success && promotedSearch.data.every(h => h.promoted),
       'search can filter to promoted knowledge only', promotedSearch.data && promotedSearch.data.length);
     r.section('notifications come from real state transitions (spec 8.32)');
-    // A participant creates a factor; the facilitator rejects it.
-    const pf = await P('POST', `/workshops/${WS}/factors`,
-      { category_key: 'strength', title: 'P5 participant factor' });
-    const rej = await F('POST', `/workshops/${WS}/factors/${pf.data.id}/review`,
-      { action: 'reject', note: 'Not specific enough' });
-    r.ok(rej.success, 'facilitator rejects the participant factor');
+    // PUBLISHING IS THE TRANSITION NOW. This used to reject a participant's
+    // factor and assert the author was told; approval removal (UAT a.iv)
+    // took that transition, `NotifyReviewDecision` and both its callers.
+    // Publishing a report is the one remaining notifying transition, which
+    // is consistent with its being the one remaining gate.
+    const rep = await F('POST', `/workshops/${WS}/reports`, { report_type: 'factor_analysis' });
+    r.ok(rep.success, 'a report is created to publish', rep.error && rep.error.message);
+    publishedReport = rep.data?.id ?? null;
+    await F('POST', `/workshops/${WS}/reports/${publishedReport}/review`, { action: 'submit' });
+    await A('POST', `/workshops/${WS}/reports/${publishedReport}/review`, { action: 'approve' });
+    const pub = await F('POST', `/workshops/${WS}/reports/${publishedReport}/publish`);
+    r.ok(pub.success, 'the facilitator publishes it', pub.error && pub.error.message);
 
     const pNotes = await P('GET', '/notifications');
-    const mine = (pNotes.data || []).find(n => n.object_id === pf.data.id);
-    r.ok(!!mine, 'the author was notified', mine && mine.title);
-    r.ok(mine && mine.body === 'Not specific enough', 'the reviewer note carried through');
+    const mine = (pNotes.data || []).find(n => n.object_id === publishedReport);
+    r.ok(!!mine, 'every other member of the workshop was notified', mine && mine.title);
+    r.ok(mine && /no longer be edited/.test(mine.body || ''),
+      'and the notification says what publishing means', mine && mine.body);
 
     const fNotes = await F('GET', '/notifications');
-    r.ok(!(fNotes.data || []).some(n => n.object_id === pf.data.id),
-      'the reviewer was NOT notified of their own action');
+    r.ok(!(fNotes.data || []).some(n => n.object_id === publishedReport),
+      'the publisher was NOT notified of their own action');
 
     const readIt = await P('POST', `/notifications/${mine.id}/read`);
     r.ok(readIt.success, 'recipient can mark it read');
     const stealRead = await F('POST', `/notifications/${mine.id}/read`);
     r.ok(!stealRead.success, 'someone else cannot mark it read', stealRead.error && stealRead.error.message);
 
-    await c.query('delete from public.factors where id=$1', [pf.data.id]);
+    // The probe factor this used to clean up went with the factor-review
+    // transition; the report it replaced is removed in the `finally` block,
+    // because a published report is immutable and would otherwise accumulate
+    // one per run in the workshop UAT opens.
     r.section('administration is gated on global_role (spec 11.29)');
 
     // Every global_role is snapshotted so the cleanup can put back exactly
@@ -185,6 +211,18 @@ runSuite("knowledge", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
     await c.query('delete from public.knowledge_assets');
     for (const [t, id] of seeded.reverse()) await c.query(`delete from public.${t} where id=$1`, [id]);
     await c.query("delete from public.factors where title like 'P5 %'");
+    // A PUBLISHED REPORT CANNOT BE DELETED BY DESIGN — that is what
+    // reports_immutable is for — so the guard comes off for the tidy-up and
+    // straight back on. The same thing reporting.js does, for the same
+    // reason: without it the workshop UAT opens accumulates one published
+    // report per run.
+    if (publishedReport) {
+      await c.query('alter table public.reports disable trigger reports_immutable');
+      await c.query('alter table public.report_sections disable trigger report_sections_frozen');
+      await c.query('delete from public.reports where id=$1', [publishedReport]);
+      await c.query('alter table public.reports enable trigger reports_immutable');
+      await c.query('alter table public.report_sections enable trigger report_sections_frozen');
+    }
     await c.query("delete from public.notifications");
     // Restored row by row, never blanket-reset.
     for (const row of priorRoles) {

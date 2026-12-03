@@ -168,7 +168,7 @@ const reportHTMLTemplate = `<!doctype html>
         </tbody>
       </table>
       {{end}}
-    {{else}}<p class="empty">Nothing approved to show.</p>{{end}}
+    {{else}}<p class="empty">Nothing to show here yet.</p>{{end}}
 
   {{else if eq .SectionType "evidence_chain"}}
     {{if .Chains}}
@@ -203,7 +203,7 @@ const reportHTMLTemplate = `<!doctype html>
     <ul class="items">
       {{range .Items}}<li><strong>{{.Title}}</strong>{{if .Body}}<span class="sub">{{.Body}}</span>{{end}}</li>{{end}}
     </ul>
-    {{else}}<p class="empty">Nothing approved to show.</p>{{end}}
+    {{else}}<p class="empty">Nothing to show here yet.</p>{{end}}
   {{end}}
 </section>
 {{end}}{{end}}

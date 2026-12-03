@@ -1,9 +1,9 @@
 // Factors: the generic replacement for SWOT "artifacts" — App Spec §6.6's
 // SWOT Discovery screens, generalized to any methodology's capture stage.
 //
-// The Draft -> Review -> Approved/Rejected lifecycle implemented here is the
-// governance state machine the App Spec applies to every object type, so the
-// same rules will carry to syntheses, insights and recommendations in Phase 2.
+// The lifecycle here is `draft -> submitted -> archived`, shared with every
+// other object kind and stated once in pkg/objects/lifecycle.go. Approval was
+// removed on 2026-12-03 (UAT a.iv): publishing a report is now the only gate.
 package handlers
 
 import (
@@ -23,12 +23,16 @@ import (
 	"swot-tows/pkg/auth"
 	"swot-tows/pkg/authz"
 	"swot-tows/pkg/httpctx"
+	"swot-tows/pkg/objects"
 	"swot-tows/pkg/response"
 	"swot-tows/pkg/weights"
 )
 
-// Roles permitted to make review decisions. Naming them once keeps the
-// authority model in a single place rather than scattered string literals.
+// reviewerRoles is facilitator-or-analyst, named once rather than as scattered
+// string literals. Two things still ask it, and the name is accurate for both:
+// reviewing a REPORT (the only gate left after approval was removed), and
+// whether the caller may edit content somebody else wrote — App Spec §3.17,
+// which is what loadFactorForWrite enforces below.
 var reviewerRoles = []string{"facilitator", "analyst"}
 
 type Factor struct {
@@ -44,10 +48,14 @@ type Factor struct {
 	CreatedByName *string `json:"created_by_name"`
 	State         string  `json:"state"`
 	Votes         int     `json:"votes"`
-	ReviewedBy    *string `json:"reviewed_by"`
-	ReviewedAt    *string `json:"reviewed_at"`
-	ReviewNote    *string `json:"review_note"`
-	CreatedAt     string  `json:"created_at"`
+	// `reviewed_by`, `reviewed_at` and `review_note` are NOT returned any more.
+	// The columns survive in the database as the historical record of decisions
+	// that were really taken (20261203100000 keeps them deliberately), but no
+	// reader remains and a factor that was approved now rests at `submitted`
+	// like every other — so shipping "reviewed by Jane" beside it would assert
+	// a status the product no longer has. A field nothing reads is the defect
+	// shape this codebase keeps removing; one that also misleads is worse.
+	CreatedAt string `json:"created_at"`
 	// BoardPosition is the capture board's hand-set order within a category.
 	// Null means never placed by hand, and the board then falls back to
 	// creation order. Nothing else reads it — see the migration's note on why
@@ -84,7 +92,6 @@ func ListFactors(w http.ResponseWriter, r *http.Request) {
 		       f.state,
 		       coalesce((select sum(w.value) from public.weights w
 		                 where w.object_id = f.id and w.weight_key = 'vote'), 0)::int as votes,
-		       f.reviewed_by, f.reviewed_at, f.review_note,
 		       f.created_at, f.board_position
 		from public.factors f
 		join public.methodology_factor_categories mfc on mfc.id = f.factor_category_id
@@ -120,9 +127,8 @@ func ListFactors(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var f Factor
 		var createdAt time.Time
-		var reviewedAt *time.Time
 		if err := rows.Scan(&f.ID, &f.WorkshopID, &f.CategoryKey, &f.Title, &f.Description, &f.CreatedBy,
-			&f.CreatedByName, &f.State, &f.Votes, &f.ReviewedBy, &reviewedAt, &f.ReviewNote, &createdAt,
+			&f.CreatedByName, &f.State, &f.Votes, &createdAt,
 			&f.BoardPosition); err != nil {
 			failDB(w, err)
 			return
@@ -132,10 +138,6 @@ func ListFactors(w http.ResponseWriter, r *http.Request) {
 		// two notes created in the same second, which is what happens when a
 		// facilitator pastes several or accepts a batch of AI suggestions.
 		f.CreatedAt = createdAt.Format(time.RFC3339Nano)
-		if reviewedAt != nil {
-			s := reviewedAt.Format(time.RFC3339)
-			f.ReviewedAt = &s
-		}
 		factors = append(factors, f)
 	}
 	response.OK(w, factors)
@@ -229,9 +231,16 @@ type updateFactorBody struct {
 
 // UpdateFactor — PATCH /workshops/{id}/factors/{factorId}.
 //
-// An author may edit their own factor until it has been decided on; a
-// reviewer may edit any factor in the workshop. Editing an approved factor is
-// refused so an approval always refers to text somebody actually approved.
+// An author may edit their own factor; a facilitator or analyst may edit any
+// factor in the workshop (App Spec §3.17, enforced in loadFactorForWrite).
+//
+// NOTHING IS FROZEN BY STATE HERE ANY MORE. Until 2026-12-03 an approved or
+// rejected factor could only be reworded by a reviewer, and not recategorised
+// at all, so that an approval always referred to text somebody had actually
+// approved. With approval removed there is no such promise left to keep, and a
+// freeze whose justification has gone is a guard that cannot fire. The author
+// check is what remains, and it is the real one — it is also the fix for the
+// drag that silently sprang back (UAT c.ii).
 func UpdateFactor(w http.ResponseWriter, r *http.Request) {
 	ctx, pool, user, f, ok := loadFactorForWrite(w, r)
 	if !ok {
@@ -244,38 +253,14 @@ func UpdateFactor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A REVIEWED NOTE IS STILL CORRECTABLE, BY A REVIEWER (DECIDED 2026-11-14).
-	//
-	// UAT: "Facilitators should be allowed to modify a note and make
-	// corrections." It was refused for everybody, which is right for the
-	// author — their note has been decided on and rewriting it afterwards
-	// would change what somebody approved — and wrong for the facilitator,
-	// who IS the person that decision belongs to. A typo on an approved note
-	// that reaches the exported report had no fix short of rejecting the note
-	// and asking for it again.
-	//
-	// THE APPROVAL IS NOT RE-OPENED. Sending the note back to `submitted`
-	// would make every typo cost the room a second review, and the facilitator
-	// correcting it is the same person who would re-approve it. What must not
-	// happen is the record quietly disagreeing with itself, so the previous
-	// wording goes into the audit row below and the Review Board shows it —
-	// the same treatment an AI-tidied note gets.
-	decided := f.state == "approved" || f.state == "rejected"
-	if decided && !f.callerIsReviewer {
+	// AN ARCHIVED NOTE IS THE ONE THING STILL REFUSED, and this is not a
+	// remnant of approval — it is what `archived` means. Deduplicate and Fix
+	// folds a duplicate into it and stores the before-state so the merge can be
+	// undone; editing a folded note afterwards would make that undo restore
+	// text nobody ever wrote. Withdrawn work is kept, not edited.
+	if f.state == objects.StateArchived {
 		response.Fail(w, response.CodeInvalidStateTransition,
-			"This factor has already been reviewed. Ask a facilitator to correct it.")
-		return
-	}
-	// A CORRECTION IS TO THE WORDING, NOT TO WHERE THE NOTE LIVES. Recategorising
-	// an approved note changes which panel it was approved in, which is a
-	// different decision from fixing how it reads — and the capture board
-	// freezes a decided note against dragging, so allowing it here would open a
-	// path nothing offers and nothing exercises. Deliberately narrower than the
-	// edit, and it keeps the two surfaces stating one rule.
-	if decided && body.CategoryKey != nil {
-		response.Fail(w, response.CodeInvalidStateTransition,
-			"A reviewed factor can be reworded but not moved to another category. "+
-				"Reopen it for review first.")
+			"This note has been withdrawn. Restore it first if you want to change it.")
 		return
 	}
 
@@ -349,14 +334,16 @@ func UpdateFactor(w http.ResponseWriter, r *http.Request) {
 	if body.CategoryKey != nil {
 		meta["moved_to_category"] = strings.TrimSpace(*body.CategoryKey)
 	}
-	// CORRECTING A DECIDED NOTE RECORDS WHAT IT USED TO SAY. Everywhere else
-	// an edit can be read against the note's own history, but here somebody
-	// has already approved a specific wording — so the trail has to carry the
-	// wording they approved, or the approval refers to text that no longer
-	// exists anywhere. Only on the decided path: on a draft it would be noise
-	// on every keystroke-sized save.
-	if decided {
-		meta["corrected_after_review"] = true
+	// A CORRECTION BY SOMEBODY ELSE RECORDS WHAT THE NOTE USED TO SAY.
+	//
+	// The author's own edits can be read against their own note, but a
+	// facilitator rewording somebody else's is a change to what another person
+	// put on the wall, and the trail has to carry the wording that was there.
+	// Keyed on authorship rather than on state, which is what it was always
+	// really about: the previous version keyed it on `decided`, so the day
+	// approval went away the record would have quietly stopped capturing it.
+	if f.createdBy == nil || *f.createdBy != user.ID {
+		meta["corrected_by_other"] = true
 		meta["previous_title"] = f.title
 		if f.description != nil {
 			meta["previous_description"] = *f.description
@@ -374,9 +361,14 @@ func DeleteFactor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if f.state == "approved" {
-		response.Fail(w, response.CodeInvalidStateTransition,
-			"Approved factors cannot be deleted — reject it instead so the decision stays on the record.")
+	// See delete_blockers.go: `synthesis_factors.factor_id` cascades, so a note
+	// that is part of a theme would be removed from it silently.
+	refused, err := refuseDeleteIfDepended(ctx, pool, w, "factor", "note", f.id)
+	if err != nil {
+		failDB(w, err)
+		return
+	}
+	if refused {
 		return
 	}
 
@@ -526,99 +518,6 @@ func SetFactorOrder(w http.ResponseWriter, r *http.Request) {
 	response.OK(w, map[string]interface{}{"category_key": categoryKey, "ordered": len(body.FactorIDs)})
 }
 
-type reviewFactorBody struct {
-	Action string  `json:"action"` // "approve" | "reject"
-	Note   *string `json:"note"`
-}
-
-// ReviewFactor — POST /workshops/{id}/factors/{factorId}/review.
-//
-// The Review Board decision point. Reviewers only, and the decision is always
-// attributed — the DB enforces that too (factors_review_attribution_check),
-// because App Spec §12.19 requires that AI never approves anything.
-func ReviewFactor(w http.ResponseWriter, r *http.Request) {
-	r2, ok := httpctx.RequireAuth(w, r)
-	if !ok {
-		return
-	}
-	user := httpctx.UserFromContext(r2.Context())
-	workshopID := chi.URLParam(r2, "id")
-	factorID := chi.URLParam(r2, "factorId")
-	pool := mustPool(r2, w)
-	if pool == nil {
-		return
-	}
-
-	if _, err := authz.RequireWorkshopRole(r2.Context(), pool, user.ID, workshopID, reviewerRoles...); err != nil {
-		writeAuthzErr(w, err)
-		return
-	}
-
-	var body reviewFactorBody
-	if err := json.NewDecoder(r2.Body).Decode(&body); err != nil {
-		response.Fail(w, response.CodeValidationError, "invalid request body")
-		return
-	}
-
-	var newState string
-	switch body.Action {
-	case "approve":
-		newState = "approved"
-	case "reject":
-		newState = "rejected"
-	default:
-		response.Fail(w, response.CodeValidationError, `action must be "approve" or "reject"`)
-		return
-	}
-
-	var currentState string
-	err := pool.QueryRow(r2.Context(),
-		`select state from public.factors where id = $1 and workshop_id = $2`,
-		factorID, workshopID).Scan(&currentState)
-	if errors.Is(err, pgx.ErrNoRows) {
-		response.Fail(w, response.CodeNotFound, "factor not found in this workshop")
-		return
-	}
-	if err != nil {
-		failDB(w, err)
-		return
-	}
-	if currentState == "draft" {
-		response.Fail(w, response.CodeInvalidStateTransition,
-			"This factor is still a draft and has not been submitted for review.")
-		return
-	}
-
-	note := body.Note
-	if note != nil && strings.TrimSpace(*note) == "" {
-		note = nil
-	}
-	if newState == "rejected" && note == nil {
-		response.Fail(w, response.CodeValidationError, "A reason is required when rejecting a factor.")
-		return
-	}
-
-	if _, err := pool.Exec(r2.Context(), `
-		update public.factors
-		set state = $2, reviewed_by = $3, reviewed_at = now(), review_note = $4
-		where id = $1`, factorID, newState, user.ID, note); err != nil {
-		failDB(w, err)
-		return
-	}
-
-	audit.Record(r2.Context(), pool, user.ID, "factor."+body.Action+"d", "factor", factorID,
-		currentState, newState, map[string]interface{}{"workshop_id": workshopID})
-	// §8.32: a state transition generates an event. The person who should
-	// hear about it is the one whose work was decided on.
-	noteText := ""
-	if note != nil {
-		noteText = *note
-	}
-	NotifyReviewDecision(r2.Context(), pool, user.ID, "factor", "factor", factorID,
-		workshopID, newState, noteText)
-	response.OK(w, map[string]string{"id": factorID, "state": newState})
-}
-
 // ---- shared helpers ----
 
 // MaxFactorTitle is the one place the cap is stated. Every form that writes a
@@ -661,15 +560,18 @@ type factorRow struct {
 	description *string
 	state       string
 	createdBy   *string
-	// callerIsReviewer is carried out of the authorization check rather than
-	// recomputed, so "who may correct a reviewed note" cannot drift from "who
-	// may touch this note at all". loadFactorForWrite already has to answer it.
-	callerIsReviewer bool
 }
 
 // loadFactorForWrite resolves the factor named in the URL and authorizes the
-// caller to modify it: reviewers may modify any factor, anyone else only
-// their own. Writes the error envelope and returns ok=false on failure.
+// caller to modify it: a facilitator or analyst may modify any factor in the
+// workshop, anyone else only their own (App Spec §3.17). Writes the error
+// envelope and returns ok=false on failure.
+//
+// THIS IS THE RULE THE CAPTURE BOARD HAS TO MIRROR. Until 2026-12-02 the board
+// offered the drag to everybody, Go refused it here, the optimistic move rolled
+// back and the note sprang home in silence — indistinguishable from a broken
+// feature (UAT c.ii). `isMine` in CaptureBoard.tsx answers the same question
+// before anything is sent.
 func loadFactorForWrite(w http.ResponseWriter, r *http.Request) (
 	context.Context, *pgxpool.Pool, *auth.User, factorRow, bool,
 ) {
@@ -722,7 +624,6 @@ func loadFactorForWrite(w http.ResponseWriter, r *http.Request) (
 		response.Fail(w, response.CodeForbidden, "you can only modify factors you created")
 		return nil, nil, nil, empty, false
 	}
-	f.callerIsReviewer = isReviewer
 
 	return ctx, pool, user, f, true
 }

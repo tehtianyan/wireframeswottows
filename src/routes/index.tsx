@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, ClipboardCheck, History, Loader2, Plus } from "lucide-react";
+import { History, Loader2, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PanelHeading } from "@/components/workshop-ui";
 import { ActivityList, DrawerLink } from "@/components/DrawerLink";
@@ -48,7 +48,6 @@ function DashboardPage() {
     return <p className="p-6 text-sm text-destructive">Could not load your dashboard.</p>;
   }
 
-  const needsReview = data.workshops.filter((w) => w.awaiting_review > 0);
 
   return (
     <div className="grid-backdrop min-h-[calc(100vh-3.5rem)]">
@@ -83,34 +82,6 @@ function DashboardPage() {
           </section>
         ) : (
           <>
-            {needsReview.length > 0 && (
-              <section className="console-panel" data-build="live">
-                <PanelHeading
-                  build="live"
-                  title="Waiting on you"
-                  hint={`${data.awaiting_my_review} across ${needsReview.length} workshop${needsReview.length === 1 ? "" : "s"}`}
-                />
-                <div className="divide-y divide-border">
-                  {needsReview.map((w) => (
-                    <Link
-                      key={w.id}
-                      to="/w/$workshopId"
-                      params={{ workshopId: w.id }}
-                      className="flex items-center gap-3 px-4 py-3 transition-colors hover:bg-elevated/50"
-                    >
-                      <ClipboardCheck className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
-                      <span className="min-w-0 flex-1">
-                        <span className="block text-sm font-medium">{w.name}</span>
-                        <span className="block font-mono text-[10px] text-muted-foreground">
-                          {w.awaiting_review} awaiting review · you are {w.my_role}
-                        </span>
-                      </span>
-                      <ArrowRight className="size-4 shrink-0 text-muted-foreground" />
-                    </Link>
-                  ))}
-                </div>
-              </section>
-            )}
 
             {/* THE WORKSHOPS ARE THE DASHBOARD.
                 "Recent activity" held a 360px column beside them — a trail of
@@ -250,9 +221,6 @@ function WorkshopRow({ workshop: w }: { workshop: DashboardWorkshop }) {
           .map((c) => (
             <span key={c.kind} className="font-mono text-[10px] text-muted-foreground">
               {c.total} {c.label.toLowerCase()}
-              {c.awaiting_review > 0 && (
-                <span className="text-amber-600 dark:text-amber-400"> · {c.awaiting_review} in review</span>
-              )}
             </span>
           ))}
         {w.counts.every((c) => c.total === 0) && (

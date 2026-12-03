@@ -3,14 +3,12 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Loader2, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/textarea";
 import { PanelHeading } from "@/components/workshop-ui";
 import { AiInlineActions } from "./AiInlineActions";
 import { ObjectCard } from "./ObjectCard";
 import { ObjectForm } from "./ObjectForm";
 import { useStageObjects } from "./useStageObjects";
 import {
-  canReview as roleCanReview,
   objectsApi,
   type MethodologyStage,
   type WorkObject,
@@ -38,12 +36,9 @@ export function EvidenceBoard({
   const queryClient = useQueryClient();
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<WorkObject | null>(null);
-  const [rejecting, setRejecting] = useState<string | null>(null);
-  const [note, setNote] = useState("");
 
   const { kind, cites, pools, allCitable, objects, isLoading, isError } = useStageObjects(workshop, stage);
 
-  const reviewer = roleCanReview(workshop.my_role);
   // Shaping factors into themes and insights is analytical work; App Spec
   // §3.17 keeps it with facilitators and analysts.
   const contributor = workshop.my_role === "facilitator" || workshop.my_role === "analyst";
@@ -83,20 +78,6 @@ export function EvidenceBoard({
     onError: (e: Error) => toast.error(e.message),
   });
 
-  const review = useMutation({
-    mutationFn: (v: { id: string; action: "approve" | "reject"; note?: string }) =>
-      objectsApi.review(workshop.id, kind!.route, v.id, {
-        action: v.action,
-        ...(v.note ? { note: v.note } : {}),
-      }),
-    onSuccess: (_d, v) => {
-      setRejecting(null);
-      setNote("");
-      invalidate();
-      toast.success(v.action === "approve" ? "Approved" : "Rejected");
-    },
-    onError: (e: Error) => toast.error(e.message),
-  });
 
   if (isLoading) {
     return (
@@ -194,45 +175,10 @@ export function EvidenceBoard({
                   />
                 }
                 canEdit={contributor}
-                canReview={reviewer}
                 onEdit={() => setEditing(o)}
                 onDelete={() => remove.mutate(o.id)}
-                onReview={(action) => {
-                  if (action === "approve") review.mutate({ id: o.id, action });
-                  else {
-                    setRejecting(rejecting === o.id ? null : o.id);
-                    setNote("");
-                  }
-                }}
-                isBusy={remove.isPending || review.isPending}
+                isBusy={remove.isPending}
               />
-              {rejecting === o.id && (
-                <div className="space-y-2 border-t border-border bg-elevated/40 px-4 py-3">
-                  <label className="label-caps" htmlFor={`reject-${o.id}`}>
-                    Reason for rejection
-                  </label>
-                  <Textarea
-                    id={`reject-${o.id}`}
-                    rows={2}
-                    value={note}
-                    onChange={(e) => setNote(e.target.value)}
-                    autoFocus
-                  />
-                  <div className="flex justify-end gap-2">
-                    <Button size="sm" variant="ghost" onClick={() => setRejecting(null)}>
-                      Cancel
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="destructive"
-                      disabled={!note.trim() || review.isPending}
-                      onClick={() => review.mutate({ id: o.id, action: "reject", note: note.trim() })}
-                    >
-                      Reject
-                    </Button>
-                  </div>
-                </div>
-              )}
             </div>
           ),
         )}

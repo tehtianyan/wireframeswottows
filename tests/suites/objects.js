@@ -214,23 +214,77 @@ runSuite("objects", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
     });
     r.ok(!foreign.success, "cannot cite evidence from outside the workshop", foreign.error?.message);
 
-    r.section("governance applies to every kind");
-    const pReview = await P("POST", `/workshops/${WS}/insights/${ins.data.id}/review`, { action: "approve" });
-    r.ok(!pReview.success && pReview.error.code === "FORBIDDEN",
-      "participant cannot approve an insight", pReview.error?.message);
+    // ================================================================
+    r.section("approval is GONE from every kind (UAT a.iv, 2026-12-03)");
+    // ================================================================
+    //
+    // This block used to drive the object review endpoint: a participant
+    // refused, a rejection needing a reason, a facilitator approving, and the
+    // approved object frozen against edit and delete. All of it went with
+    // approval — publishing a report is now the only gate.
+    //
+    // THE ENDPOINT IS ASSERTED ABSENT, not merely unused. A route left
+    // pointing at a deleted handler does not build; a route removed while a
+    // client still calls it is a 404 the client has no branch for. So the
+    // claim is stated here as well as in pkg/router/router_test.go.
+    const gone = await F("POST", `/workshops/${WS}/insights/${ins.data.id}/review`,
+      { action: "approve" });
+    r.ok(!gone.success, "the object review endpoint no longer exists",
+      `${gone.status} ${gone.error?.message ?? ""}`);
 
-    const noReason = await F("POST", `/workshops/${WS}/insights/${ins.data.id}/review`, { action: "reject" });
-    r.ok(!noReason.success, "rejecting needs a reason", noReason.error?.message);
+    const live = (await F("GET", `/workshops/${WS}/insights`)).data
+      ?.find((o) => o.id === ins.data.id);
+    r.ok(live?.state === "submitted",
+      "an insight rests at submitted — there is no state beyond it to reach",
+      live?.state);
 
-    const appr = await F("POST", `/workshops/${WS}/insights/${ins.data.id}/review`, { action: "approve" });
-    r.ok(appr.success && appr.data.state === "approved", "facilitator approves the insight", appr.data?.state);
+    const editNow = await F("PATCH", `/workshops/${WS}/insights/${ins.data.id}`, { title: "changed" });
+    r.ok(editNow.success, "and it is editable, because nothing freezes it", editNow.error?.message);
 
-    const editAfter = await F("PATCH", `/workshops/${WS}/insights/${ins.data.id}`, { title: "changed" });
-    r.ok(!editAfter.success && editAfter.error.code === "INVALID_STATE_TRANSITION",
-      "an approved insight is frozen", editAfter.error?.message);
+    // ---- WITHDRAWAL IS THE ONE FREEZE THAT SURVIVED ------------------
+    await c.query(`update public.insights set state = 'archived' where id = $1`, [ins.data.id]);
+    const editArchived = await F("PATCH", `/workshops/${WS}/insights/${ins.data.id}`, { title: "again" });
+    r.ok(!editArchived.success && /withdraw/i.test(editArchived.error?.message ?? ""),
+      "a WITHDRAWN insight is frozen, and the refusal says so",
+      editArchived.error?.message);
+    await c.query(`update public.insights set state = 'submitted' where id = $1`, [ins.data.id]);
 
-    const delAfter = await F("DELETE", `/workshops/${WS}/insights/${ins.data.id}`);
-    r.ok(!delAfter.success, "an approved insight cannot be deleted", delAfter.error?.message);
+    // ---- AND DELETION IS GOVERNED BY CITATION, NOT BY STATE ----------
+    //
+    // This is the rule that REPLACED the approval gate on deleting, and it
+    // matters more than the one it replaced. Every citation foreign key in
+    // this schema is ON DELETE CASCADE, so deleting a cited object silently
+    // removes it from somebody else's evidence chain — the approval refusal
+    // had been standing in front of that without saying so.
+    const citer = await F("POST", `/workshops/${WS}/recommendations`, {
+      title: "VERIFY cites the insight", description: "so the insight is load-bearing",
+      fields: { priority: "low" }, evidence: { insight: [ins.data.id] },
+    });
+    r.ok(citer.success, "a recommendation cites the insight", citer.error?.message);
+
+    const delCited = await F("DELETE", `/workshops/${WS}/insights/${ins.data.id}`);
+    r.ok(!delCited.success, "a CITED insight cannot be deleted", delCited.error?.message);
+    r.ok(/cited by a recommendation/i.test(delCited.error?.message ?? ""),
+      "...and the refusal names what rests on it and offers archiving instead",
+      delCited.error?.message);
+
+    await F("DELETE", `/workshops/${WS}/recommendations/${citer.data.id}`);
+
+    // THE PAIRED POSITIVE, ON AN INSIGHT OF ITS OWN. Without it "cannot be
+    // deleted" would pass just as happily if nothing could ever be deleted.
+    //
+    // It has to be a FRESH insight: this suite already created a
+    // recommendation citing `ins` nearer the top, so reusing it asserted
+    // nothing about the gate and failed for a reason that had nothing to do
+    // with the rule under test. Read the reason, not the PASS — and here,
+    // read the reason on the FAIL.
+    const lone = await F("POST", `/workshops/${WS}/insights`, {
+      title: "VERIFY nothing cites this one", description: "so it can be deleted",
+      evidence: { synthesis: [syn.data.id] },
+    });
+    r.ok(lone.success, "an insight nothing cites is created", lone.error?.message);
+    const delFree = await F("DELETE", `/workshops/${WS}/insights/${lone.data.id}`);
+    r.ok(delFree.success, "and an uncited insight deletes normally", delFree.error?.message);
 
     // ================================================================
     r.section("who may write an object is PER KIND (UAT 2026-11-14)");

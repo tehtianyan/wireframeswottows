@@ -184,16 +184,16 @@ type executeAIBody struct {
 
 // AIOutput is a stored suggestion set awaiting human review.
 type AIOutput struct {
-	ID             string                 `json:"id"`
-	SessionID      string                 `json:"session_id"`
-	OutputType     string                 `json:"output_type"`
-	Content        map[string]interface{} `json:"content"`
-	ReviewStatus   string                 `json:"human_review_status"`
-	PromptVersion  *string                `json:"prompt_version"`
-	StageKey       *string                `json:"stage_key"`
-	CreatedAt      string                 `json:"created_at"`
-	ConvertedType  *string                `json:"converted_object_type"`
-	ConvertedID    *string                `json:"converted_object_id"`
+	ID            string                 `json:"id"`
+	SessionID     string                 `json:"session_id"`
+	OutputType    string                 `json:"output_type"`
+	Content       map[string]interface{} `json:"content"`
+	ReviewStatus  string                 `json:"human_review_status"`
+	PromptVersion *string                `json:"prompt_version"`
+	StageKey      *string                `json:"stage_key"`
+	CreatedAt     string                 `json:"created_at"`
+	ConvertedType *string                `json:"converted_object_type"`
+	ConvertedID   *string                `json:"converted_object_id"`
 }
 
 // ExecuteAI — POST /workshops/{id}/ai/execute

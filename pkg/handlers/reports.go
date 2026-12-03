@@ -42,16 +42,16 @@ import (
 var publisherRoles = []string{"facilitator"}
 
 type ReportSummary struct {
-	ID           string  `json:"id"`
-	WorkshopID   string  `json:"workshop_id"`
-	Title        string  `json:"title"`
-	ReportType   string  `json:"report_type"`
-	State        string  `json:"state"`
-	Version      string  `json:"version"`
-	RootID       string  `json:"root_id"`
-	CreatedAt    string  `json:"created_at"`
-	PublishedAt  *string `json:"published_at"`
-	ReviewNote   *string `json:"review_note"`
+	ID          string  `json:"id"`
+	WorkshopID  string  `json:"workshop_id"`
+	Title       string  `json:"title"`
+	ReportType  string  `json:"report_type"`
+	State       string  `json:"state"`
+	Version     string  `json:"version"`
+	RootID      string  `json:"root_id"`
+	CreatedAt   string  `json:"created_at"`
+	PublishedAt *string `json:"published_at"`
+	ReviewNote  *string `json:"review_note"`
 }
 
 // SectionItem is one rendered object inside a section.
@@ -109,22 +109,22 @@ type WeightColumn struct {
 }
 
 type ReportSection struct {
-	ID          string                 `json:"id"`
-	SectionKey  string                 `json:"section_key"`
-	Name        string                 `json:"name"`
-	SectionType string                 `json:"section_type"`
-	SortOrder   int                    `json:"sort_order"`
-	Included    bool                   `json:"included"`
+	ID          string `json:"id"`
+	SectionKey  string `json:"section_key"`
+	Name        string `json:"name"`
+	SectionType string `json:"section_type"`
+	SortOrder   int    `json:"sort_order"`
+	Included    bool   `json:"included"`
 	// Empty unless the section's source named weights. When present, a table
 	// renders these as its columns instead of the recommendation columns.
-	WeightColumns []WeightColumn `json:"weight_columns,omitempty"`
-	Selectable  bool                   `json:"selectable"`
-	Body        *string                `json:"body"`
-	GeneratedBy string                 `json:"generated_by"`
-	Source      map[string]interface{} `json:"source"`
-	Groups      []SectionGroup         `json:"groups,omitempty"`
-	Items       []SectionItem          `json:"items,omitempty"`
-	Chains      []EvidenceChain        `json:"chains,omitempty"`
+	WeightColumns []WeightColumn         `json:"weight_columns,omitempty"`
+	Selectable    bool                   `json:"selectable"`
+	Body          *string                `json:"body"`
+	GeneratedBy   string                 `json:"generated_by"`
+	Source        map[string]interface{} `json:"source"`
+	Groups        []SectionGroup         `json:"groups,omitempty"`
+	Items         []SectionItem          `json:"items,omitempty"`
+	Chains        []EvidenceChain        `json:"chains,omitempty"`
 }
 
 type ReportDetail struct {
@@ -217,7 +217,6 @@ func unmetRequirements(ctx context.Context, pool *pgxpool.Pool, workshopID strin
 	missing := []string{}
 	for _, req := range reqs {
 		kindKey, _ := req["kind"].(string)
-		state, _ := req["state"].(string)
 		min := 1
 		if f, ok := req["min"].(float64); ok {
 			min = int(f)
@@ -226,10 +225,41 @@ func unmetRequirements(ctx context.Context, pool *pgxpool.Pool, workshopID strin
 		if table == "" {
 			continue
 		}
+
+		// A REQUIREMENT COUNTS WHAT THE WORKSHOP HAS, NOT WHAT IT APPROVED.
+		//
+		// Every one of the ten configured report types asked for
+		// `{"state": "approved"}`, and the counted state came straight out of
+		// that config. With approval removed (UAT a.iv) no object can reach
+		// it, so EVERY report type in EVERY methodology became impossible to
+		// generate — and the refusal said "this report needs at least 1
+		// approved theme", naming a state nothing can be in and a Review
+		// Board that no longer exists.
+		//
+		// That would have been the worst single consequence of removing
+		// approval, because publishing a report is now the ONLY gate the
+		// product has: the gate would have been unreachable, so nothing could
+		// ever have been gated. Same shape as §8.30's completion check, and as
+		// the three clauses there that compared against a state an earlier
+		// migration had already deleted — a condition that cannot be satisfied
+		// and a condition that cannot fail are the same bug in different
+		// clothes.
+		//
+		// A state is still honoured if one is configured, so a methodology
+		// could ask for drafts specifically; 20261203130000 removes the key
+		// from all ten, and absent means "anything not withdrawn".
 		var n int
-		if err := pool.QueryRow(ctx, fmt.Sprintf(
-			`select count(*) from public.%s where workshop_id = $1 and state = $2`, table),
-			workshopID, state).Scan(&n); err != nil {
+		var err error
+		if state, ok := req["state"].(string); ok && state != "" {
+			err = pool.QueryRow(ctx, fmt.Sprintf(
+				`select count(*) from public.%s where workshop_id = $1 and state = $2`, table),
+				workshopID, state).Scan(&n)
+		} else {
+			err = pool.QueryRow(ctx, fmt.Sprintf(
+				`select count(*) from public.%s where workshop_id = $1 and %s`,
+				table, objects.SQLVisible("")), workshopID).Scan(&n)
+		}
+		if err != nil {
 			continue
 		}
 		if n < min {
@@ -237,7 +267,7 @@ func unmetRequirements(ctx context.Context, pool *pgxpool.Pool, workshopID strin
 			if min == 1 {
 				plural = ""
 			}
-			missing = append(missing, fmt.Sprintf("at least %d %s %s%s", min, state, label, plural))
+			missing = append(missing, fmt.Sprintf("at least %d %s%s", min, label, plural))
 		}
 	}
 	return missing

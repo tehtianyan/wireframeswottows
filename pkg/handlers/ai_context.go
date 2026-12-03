@@ -162,7 +162,7 @@ func fetchFactorContext(ctx context.Context, pool *pgxpool.Pool, workshopID, cat
 		                 where w.object_id = f.id and w.weight_key = 'vote'), 0)::int
 		from public.factors f
 		join public.methodology_factor_categories mfc on mfc.id = f.factor_category_id
-		where f.workshop_id = $1 and f.state <> 'rejected'`
+		where f.workshop_id = $1 and ` + objects.SQLVisible("f")
 	args := []interface{}{workshopID}
 	if categoryKey != "" {
 		args = append(args, categoryKey)
@@ -198,8 +198,8 @@ func fetchObjectContext(ctx context.Context, pool *pgxpool.Pool, kind *objects.K
 	}
 	cols = append(cols, "state")
 	rows, err := pool.Query(ctx, fmt.Sprintf(
-		`select %s from public.%s where workshop_id = $1 and state <> 'rejected' order by created_at limit 200`,
-		strings.Join(cols, ", "), kind.Table), workshopID)
+		`select %s from public.%s where workshop_id = $1 and %s order by created_at limit 200`,
+		strings.Join(cols, ", "), kind.Table, objects.SQLVisible("")), workshopID)
 	if err != nil {
 		return nil, err
 	}
@@ -398,7 +398,6 @@ func suggestionsKey(content map[string]interface{}) string {
 	return keys[0]
 }
 
-
 // suggestionToObjectInput maps one suggestion onto the generic object shape,
 // using the kind's own field list rather than knowledge of the function.
 //
@@ -564,7 +563,7 @@ func fetchWeightedFactorContext(ctx context.Context, pool *pgxpool.Pool,
 		select f.id::text, mfc.key, f.title, coalesce(f.description, ''), f.state
 		from public.factors f
 		join public.methodology_factor_categories mfc on mfc.id = f.factor_category_id
-		where f.workshop_id = $1 and f.state not in ('rejected', 'archived')
+		where f.workshop_id = $1 and f.state <> 'archived'
 		order by mfc.sort_order, f.created_at
 		limit 300`, workshopID)
 	if err != nil {
@@ -701,9 +700,9 @@ func buildObjectContext(ctx context.Context, pool *pgxpool.Pool,
 		`select coalesce(objective, '') from public.workshops where id = $1`, workshopID).Scan(&objective)
 
 	return map[string]interface{}{
-		"selected_object":    selected,
+		"selected_object":     selected,
 		"supporting_evidence": supporting,
-		"workshop_objective": objective,
+		"workshop_objective":  objective,
 	}, nil
 }
 
