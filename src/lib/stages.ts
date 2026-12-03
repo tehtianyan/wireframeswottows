@@ -132,6 +132,80 @@ export function splitStages(
 }
 
 /**
+ * WHERE THE ROOM HAS GOT TO, and what that opens (UAT b.i / b.ix, 2026-12-03).
+ *
+ * UAT asked for the grids to open one at a time as the session moves, and for
+ * marking a stage complete to BOTH close it and open the next. That is one
+ * action, not two: a second "open for participants" switch would be two
+ * controls over one question, which is how `admin` and `platform_admin` came to
+ * disagree and how `workspace_members` kept the policies `workshop_members` had
+ * closed.
+ *
+ * SO NOTHING IS STORED FOR IT. The open stage is DERIVED: the first stage in
+ * the flow a facilitator has not marked complete. `activities.status` already
+ * carries that decision, already attributed and already audited, and
+ * `SetStageComplete` already toggles it both ways. A `stage_open` column would
+ * have been a column, an endpoint, a permission rule and an audit event
+ * enforcing an order the room can already see — the same argument that keeps
+ * the capture board's three-step readout a signpost rather than a lock.
+ *
+ * IT IS AN AFFORDANCE, NOT A BOUNDARY, exactly like `visible_to_roles`. The
+ * data behind a later stage is the participants' own notes and there is nothing
+ * to protect; what is being removed is the invitation to work ahead of the
+ * room. A pasted URL still opens the stage, because a facilitator has to be
+ * able to send somebody to one — and the create endpoint has never been
+ * stage-scoped, so Go refuses nothing here. Contrast `workshop_members`, where
+ * the write path was REMOVED rather than narrowed, because that one was a
+ * boundary.
+ *
+ * TWO QUESTIONS, ANSWERED DIFFERENTLY, because they are different questions:
+ *
+ *  - `reached` — may this stage be worked in? The open one, and every one
+ *    already completed. A completed stage stays readable and writable: closing
+ *    Strengths is a statement that the room has finished talking about them,
+ *    not that the notes are sealed, and a facilitator who closed it early must
+ *    be able to go back. The rest are GREYED, not hidden: a greyed panel says
+ *    "not yet", which is information, while a missing panel just raises the
+ *    question of where it went.
+ *  - `listed` — does this stage belong in the strip? Anything with content, the
+ *    open one, and anything completed. A stage nobody has opened and nothing is
+ *    in is noise in a row the room glances at mid-session.
+ *
+ * `statusKnown` IS WHY THE SHAPE IS A FUNCTION AND NOT A PRECOMPUTED SET. The
+ * statuses are a second request, and until it lands every stage would read as
+ * "not reached" — which is the same defect as a tile saying "Not started" about
+ * a stage with five notes in it, or a presence dot guessed while the socket is
+ * connecting. With no answer yet, `reached` is TRUE for everything and `listed`
+ * shows the lot: an absent gate withholds nothing, rather than locking the room
+ * out of its own workshop for a few hundred milliseconds.
+ */
+export function stageGate(
+  flow: MethodologyStage[],
+  activities: { stage_key: string; status: string; marked_complete: boolean }[] | undefined,
+): {
+  openKey: string | null;
+  reached: (key: string) => boolean;
+  listed: (key: string) => boolean;
+} {
+  // No answer yet — see the note above. Everything is open and everything is
+  // listed, so a slow request never hides the session.
+  if (!activities) {
+    return { openKey: null, reached: () => true, listed: () => true };
+  }
+
+  const by = new Map(activities.map((a) => [a.stage_key, a]));
+  const openKey = flow.find((s) => !by.get(s.key)?.marked_complete)?.key ?? null;
+
+  const reached = (key: string) =>
+    key === openKey || Boolean(by.get(key)?.marked_complete);
+
+  const listed = (key: string) =>
+    reached(key) || (by.get(key)?.status ?? "not_started") !== "not_started";
+
+  return { openKey, reached, listed };
+}
+
+/**
  * The stage a person should land on when they open a workshop — "Stage 1" as
  * the room says it.
  *

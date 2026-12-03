@@ -1,8 +1,11 @@
 import { useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
-import { ChevronDown, LayoutPanelLeft, Users } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { CheckCircle2, ChevronDown, LayoutPanelLeft, RotateCcw, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { splitStages, stageAsideFromFlow } from "@/lib/stages";
+import { splitStages, stageAsideFromFlow, stageGate } from "@/lib/stages";
+import { workshopsApi } from "@/lib/api";
 import { BuildBadge } from "@/components/workshop-ui";
 import { DrawerLink } from "@/components/DrawerLink";
 import { ParticipantsPanel } from "@/components/ParticipantsPanel";
@@ -59,9 +62,54 @@ export function StageShell({
   // a facilitator sent straight to Theme Analysis would otherwise be looking at
   // a strip with nothing highlighted in it and no way back into the flow.
   const { flow, tools } = splitStages(workshop.methodology.stages, workshop.my_role);
+
+  // WHERE THE ROOM HAS GOT TO (UAT b.i / b.ix). Shared query key with the
+  // overview, so opening a stage after looking at the overview costs no second
+  // request and the two screens cannot disagree about which stage is open.
+  const activitiesQuery = useQuery({
+    queryKey: ["activities", workshop.id],
+    queryFn: () => workshopsApi.activities(workshop.id),
+  });
+  const gate = stageGate(flow, activitiesQuery.data);
+  const here = (activitiesQuery.data ?? []).find((a) => a.stage_key === stage.key);
+  const isFacilitator = workshop.my_role === "facilitator";
+  const frozen = workshop.status === "archived";
+
+  const qc = useQueryClient();
+  const setComplete = useMutation({
+    mutationFn: (complete: boolean) =>
+      workshopsApi.setStageComplete(workshop.id, stage.key, complete),
+    onSuccess: (_d, complete) => {
+      // The summary and the dashboard both read stage progress, so they go
+      // stale together with the activity list.
+      qc.invalidateQueries({ queryKey: ["activities", workshop.id] });
+      qc.invalidateQueries({ queryKey: ["summary", workshop.id] });
+      qc.invalidateQueries({ queryKey: ["dashboard"] });
+      // SAY WHAT ELSE IT DID. One action closes this stage and opens the next,
+      // which is the whole point — and a button labelled only "Mark complete"
+      // would leave the room to discover the second half by looking.
+      const nextUp = complete
+        ? flow[flow.findIndex((s) => s.key === stage.key) + 1]
+        : undefined;
+      toast.success(
+        complete
+          ? nextUp
+            ? `${stage.name} closed. ${nextUp.name} is now open.`
+            : `${stage.name} closed. That is the last stage in the flow.`
+          : `${stage.name} reopened.`,
+      );
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  // THE STRIP IS THE FLOW, AND NOW ONLY THE PART OF IT THE ROOM HAS REACHED.
+  // The stage you are ON is always in it, whether or not the gate lists it: a
+  // pasted URL still opens a stage (the gate is an affordance), and a strip
+  // with nothing highlighted in it is the worst of both.
+  const listedFlow = flow.filter((s) => s.key === stage.key || gate.listed(s.key));
   const navStages = tools.some((s) => s.key === stage.key)
-    ? [...flow, stage]
-    : flow;
+    ? [...listedFlow, stage]
+    : listedFlow;
 
   return (
     <div className="grid-backdrop min-h-[calc(100vh-3.5rem)]">
@@ -188,6 +236,50 @@ export function StageShell({
                 />
               </DrawerLink>
               {assistant}
+
+              {/* MARK COMPLETE — the one control behind stage gating.
+                  FACILITATOR ONLY, AND THAT ONE IS A BOUNDARY, unlike the
+                  greying it causes. Closing a stage is a statement about the
+                  whole room's work: it feeds the health score, the executive
+                  dashboard and §8.30's gate on completing the workshop. The
+                  server enforces it too — this is the affordance matching the
+                  rule, not the rule itself.
+
+                  WITHHELD WHILE THE ANSWER IS IN FLIGHT rather than guessed.
+                  Without the `isSuccess` test the button would render as
+                  "Mark complete" on a stage already closed and flip a beat
+                  later, which is the shape of a tile saying "Not started"
+                  about a stage with five notes in it. Absent is honest.
+
+                  It is NOT offered on a tool stage: those are screens a
+                  facilitator reaches for between steps, not steps the room
+                  walks, so "the room has finished with this" has no meaning
+                  for one — the same reason `stage_flow.go` leaves them out of
+                  the health score's denominator. */}
+              {isFacilitator && !frozen && activitiesQuery.isSuccess
+                && !stageAsideFromFlow(stage) && (
+                <button
+                  type="button"
+                  onClick={() => setComplete.mutate(!here?.marked_complete)}
+                  disabled={setComplete.isPending}
+                  title={
+                    here?.marked_complete
+                      ? "Reopen this stage so the room can come back to it"
+                      : "Close this stage and open the next one for the room"
+                  }
+                  className={cn(
+                    "inline-flex shrink-0 items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs transition-colors",
+                    here?.marked_complete
+                      ? "border-success/40 text-success hover:border-success"
+                      : "border-border text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {here?.marked_complete
+                    ? <><RotateCcw className="size-3.5" /> Reopen stage</>
+                    : <><CheckCircle2 className="size-3.5" /> Mark complete</>}
+                </button>
+              )}
+
               {/* The "Review mode" toggle stood here. It went with approval
                   (UAT a.iv, 2026-12-03) along with the Review Board it opened
                   and the `?mode=review` param behind it. Nothing replaces it:
@@ -211,15 +303,24 @@ export function StageShell({
           >
             {navStages.map((s) => {
               const aside = stageAsideFromFlow(s);
+              const done = Boolean(
+                (activitiesQuery.data ?? []).find((a) => a.stage_key === s.key)?.marked_complete,
+              );
               return (
                 <Link
                   key={s.key}
                   to="/w/$workshopId/stage/$stageKey"
                   params={{ workshopId: workshop.id, stageKey: s.key }}
                   search={{}}
-                  title={aside ? `${s.name} — not part of the participant flow` : s.name}
+                  title={
+                    aside
+                      ? `${s.name} — not part of the participant flow`
+                      : done
+                        ? `${s.name} — the room has finished with this, and it is still open to read`
+                        : s.name
+                  }
                   className={cn(
-                    "rounded border px-2 py-1 font-mono text-[10px] uppercase tracking-wider transition-colors",
+                    "inline-flex items-center gap-1 rounded border px-2 py-1 font-mono text-[10px] uppercase tracking-wider transition-colors",
                     s.key === stage.key
                       ? "border-foreground/30 bg-foreground/10 text-foreground"
                       : "border-border text-muted-foreground hover:text-foreground",
@@ -228,7 +329,13 @@ export function StageShell({
                   )}
                 >
                   {aside && <span aria-hidden="true">· </span>}
+                  {/* A CLOSED STAGE IS STILL A LINK. The tick says the room has
+                      moved on, not that the screen is sealed — a facilitator
+                      who closed Strengths early has to be able to go back, and
+                      everybody else has to be able to read what was captured. */}
+                  {done && <CheckCircle2 className="size-3 shrink-0 text-success" aria-hidden="true" />}
                   {s.sequence_number}. {s.name}
+                  {done && <span className="sr-only"> (complete)</span>}
                 </Link>
               );
             })}

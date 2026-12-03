@@ -19,7 +19,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { cn } from "@/lib/utils";
 import { MAX_FACTOR_TITLE, MAX_OBJECT_TITLE } from "@/lib/limits";
 import { useBoardDrag, type DropTarget } from "@/lib/useBoardDrag";
-import { synthesisWeightKeys } from "@/lib/stages";
+import { splitStages, stageGate, synthesisWeightKeys } from "@/lib/stages";
 import { StickyNote, type NoteScore } from "./StickyNote";
 import { CleanupPanel } from "./CleanupPanel";
 import { ThemeRating } from "./ThemeRating";
@@ -241,7 +241,48 @@ export function CaptureBoard({
   // returned 403, the optimistic move rolled back, and the note snapped home
   // in silence.
   const reviewer = facilitator || myRole === "analyst";
-  const canAddTo = (key: string) => contributor && (facilitator || key === focusedKey);
+
+  /**
+   * ONE GRID AT A TIME (UAT b.i / b.ix, 2026-12-03).
+   *
+   * UAT asked for the grids to open as the session reaches them rather than
+   * all four at once. `src/lib/stages.ts` owns the rule — the open stage is
+   * the first in the flow nobody has marked complete — and this maps it onto
+   * the panels, because a capture stage IS a category: the stage declares
+   * which one it collects in `config.factor_category_key`.
+   *
+   * NOTHING HERE NAMES A CATEGORY OR A METHODOLOGY. A category with no capture
+   * stage of its own, and any methodology whose capture stages are not gated
+   * this way, come back `true` and the board behaves exactly as before — which
+   * is what keeps PESTLE and the other six unchanged.
+   *
+   * GREYED, NOT HIDDEN. A greyed panel says "not yet", which is information a
+   * participant can act on; a missing panel just raises the question of where
+   * it went, and seeing the four together is most of the point of a SWOT board.
+   */
+  const activitiesQuery = useQuery({
+    queryKey: ["activities", workshopId],
+    queryFn: () => workshopsApi.activities(workshopId),
+  });
+  const { flow } = splitStages(methodology.stages, myRole);
+  const gate = stageGate(flow, activitiesQuery.data);
+  const stageForCategory = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const s of methodology.stages) {
+      if (s.stage_type !== "capture") continue;
+      const key = s.config["factor_category_key"];
+      if (typeof key === "string" && key) m.set(key, s.key);
+    }
+    return m;
+  }, [methodology.stages]);
+  const categoryOpen = (key: string) => {
+    const stageKey = stageForCategory.get(key);
+    if (!stageKey) return true;
+    return gate.reached(stageKey);
+  };
+
+  const canAddTo = (key: string) =>
+    contributor && (facilitator || key === focusedKey) && categoryOpen(key);
 
   // The factors channel keeps the board live; presence comes from the workshop
   // layout route, which is the one place anybody is announced. The board used
@@ -1145,6 +1186,7 @@ export function CaptureBoard({
             scores={scores}
             canAdd={canAddTo(category.key)}
             canMove={contributor}
+            open={categoryOpen(category.key)}
             {...(category.key === focusedKey && aiSlot ? { assist: aiSlot } : {})}
             {...(renderThemeRating ? { renderThemeRating } : {})}
             drag={dragging.drag}
@@ -1618,6 +1660,7 @@ function Quadrant({
   scores,
   canAdd,
   canMove,
+  open,
   assist,
   drag,
   target,
@@ -1644,6 +1687,16 @@ function Quadrant({
   scores: Map<string, NoteScore>;
   canAdd: boolean;
   canMove: boolean;
+  /**
+   * Has the session reached this grid? `src/lib/stages.ts` decides; see the
+   * note on `categoryOpen` for why it is derived rather than stored.
+   *
+   * False greys the panel and takes it out of the drag's hit-testing. It does
+   * NOT hide it, and it does not hide the notes either: a grid the room has
+   * not opened is usually empty, but if a facilitator has been setting up it
+   * is honest to show what is there.
+   */
+  open: boolean;
   /** Which notes are picked out for a bulk action. */
   selected: Set<string>;
   /** Selection mode: a tap selects rather than opening the editor. */
@@ -1680,9 +1733,19 @@ function Quadrant({
 
   return (
     <section
-      data-panel-category={category.key}
+      // NOT A DROP TARGET UNTIL THE ROOM REACHES IT. The attribute is what
+      // `useBoardDrag` hit-tests on, so withholding it is the whole of the
+      // rule — no second condition to keep in step inside the hook, and a
+      // drag over this panel falls through exactly as it does over the header.
+      {...(open ? { "data-panel-category": category.key } : {})}
+      data-panel-open={open ? "true" : "false"}
+      aria-disabled={open ? undefined : true}
       className={cn(
         "console-panel flex flex-col transition-[box-shadow,border-color] duration-150",
+        // GREYED, NOT HIDDEN — see the prop's note. `pointer-events-none` on
+        // the CONTENT rather than the section, further down, so the panel can
+        // still be read and its heading still says which category it is.
+        !open && "opacity-50",
         // SCROLLS INSIDE ITSELF, so every panel stays on screen however much
         // is on the wall. The height is capped rather than fixed: a panel with
         // three notes does not reserve space for thirty.
@@ -1751,6 +1814,25 @@ function Quadrant({
           It also made the four panels different heights, which is what pushed
           the composers out of line — see `mt-auto` below for the half of that
           fix which does not depend on the text being the same length. */}
+      {/* WHY IT IS GREY, SAID IN WORDS, AT THE TOP.
+          A dimmed panel on its own is ambiguous — it reads as "loading", or
+          "broken", or "you are not allowed" — and a participant who cannot
+          tell which of those it is has nothing to do about any of them.
+
+          IT IS A BANNER, NOT AN EMPTY STATE, and the first version had it as
+          the latter: the sentence sat where "Nothing here yet" goes, so on a
+          panel that already held notes it printed "the room has not reached
+          Weakness yet" UNDERNEATH three visible Weakness notes. Found by
+          looking at the screenshot, not by any check — the same way the
+          interleaved ranking and the colliding epic names were. The status of
+          the panel belongs above its contents, where the guidance already is. */}
+      {!open && (
+        <p className="shrink-0 border-b border-border/60 px-3 py-2 text-xs leading-snug text-muted-foreground">
+          The room has not reached {category.name} yet — it opens when the
+          facilitator closes the stage before it.
+        </p>
+      )}
+
       {category.guidance_text && (
         <p className="shrink-0 border-b border-border/60 px-3 py-2 text-xs leading-snug text-muted-foreground">
           {category.guidance_text}
@@ -1860,7 +1942,11 @@ function Quadrant({
             second cause. */}
         <div className="mt-auto shrink-0">
           {/* Keyboard equivalent of dragging, so recategorising is not mouse-only. */}
-          {canMove && movable.length > 0 && (
+          {/* The keyboard route into a panel has to follow the same rule as
+              the drag, or the gate is a mouse-only affordance — which is
+              the shape of a control that works but cannot be seen, in
+              reverse. */}
+          {open && canMove && movable.length > 0 && (
             <div className="border-t border-border/60 px-3 py-1.5">
               <label className="sr-only" htmlFor={`move-${category.key}`}>
                 Move a note out of {category.name}

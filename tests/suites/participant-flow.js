@@ -635,6 +635,68 @@ runSuite("participant-flow", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS 
       { complete: true });
     r.ok(!unknown.success && unknown.error?.code === "NOT_FOUND",
       "an unknown stage key is a 404", unknown.error?.message);
+
+    // ================================================================
+    r.section("one grid at a time: the gate marking complete opens (UAT b.i/b.ix)");
+    // ================================================================
+    //
+    // THE REAL FUNCTION, IMPORTED — not its source and not a restatement.
+    // `src/lib/stages.ts` imports only TYPES from api.ts, so node strips them
+    // and this is the same code the browser runs. That matters more than
+    // usual here: a source check could confirm the rule is written down and
+    // still miss it being written down wrongly, and a rule reimplemented in
+    // the test would agree with the test rather than with the product.
+    //
+    // DEV CANNOT SHOW THE HIDING. Every seeded stage has content, so every
+    // stage is `in_progress` and therefore listed — which is correct, and
+    // means the one case the requirement is really about ("a stage nobody has
+    // opened and nothing is in") never arises on this database. Driven here
+    // with explicit inputs instead.
+    const { stageGate } = await import("../../src/lib/stages.ts");
+    const probeStages = [
+      { key: "s1", name: "One", stage_type: "capture", sequence_number: 1, config: {} },
+      { key: "s2", name: "Two", stage_type: "capture", sequence_number: 2, config: {} },
+      { key: "s3", name: "Three", stage_type: "capture", sequence_number: 3, config: {} },
+    ];
+    const gateActs = (done) => [
+      { stage_key: "s1", status: "in_progress", marked_complete: done.includes("s1") },
+      { stage_key: "s2", status: "not_started", marked_complete: done.includes("s2") },
+      { stage_key: "s3", status: "in_progress", marked_complete: done.includes("s3") },
+    ];
+
+    const g0 = stageGate(probeStages, gateActs([]));
+    r.ok(g0.openKey === "s1",
+      "the open stage is the first nobody has closed", g0.openKey);
+    r.ok(g0.reached("s1") && !g0.reached("s2") && !g0.reached("s3"),
+      "only the open stage is reached, so the later grids are greyed");
+    r.ok(!g0.listed("s2"),
+      "a stage nobody has opened and nothing is in is HIDDEN from the strip");
+    r.ok(g0.listed("s3"),
+      "...but one with content is listed, whether or not the room has reached it");
+
+    // CLOSING ONE OPENS THE NEXT — the single action the requirement asks for.
+    const g1 = stageGate(probeStages, gateActs(["s1"]));
+    r.ok(g1.openKey === "s2", "closing a stage opens the next one", g1.openKey);
+    r.ok(g1.reached("s1"),
+      "...and the closed one stays reachable — a facilitator who closed it early must be able to go back");
+    r.ok(g1.listed("s2"),
+      "...and the newly opened stage appears in the strip even with nothing in it");
+
+    // THE LAST STAGE IS NOT A SPECIAL CASE, it is simply the end: with every
+    // stage closed there is no open one, and nothing should become unreachable
+    // as a result.
+    const gAll = stageGate(probeStages, gateActs(["s1", "s2", "s3"]));
+    r.ok(gAll.openKey === null, "with every stage closed there is no open one", String(gAll.openKey));
+    r.ok(gAll.reached("s1") && gAll.reached("s2") && gAll.reached("s3"),
+      "...and all of them stay readable, rather than the whole flow locking itself");
+
+    // AN ABSENT ANSWER WITHHOLDS NOTHING. The statuses are a second request,
+    // and a gate that defaulted to "closed" would lock the room out of its own
+    // workshop for as long as that took — the same defect as a tile reading
+    // "Not started" about a stage with five notes in it.
+    const gPending = stageGate(probeStages, undefined);
+    r.ok(gPending.reached("s3") && gPending.listed("s2"),
+      "before the statuses land everything is open and listed, rather than guessed shut");
   } finally {
     await c.query(`delete from public.weights where weight_key = $1`, [PROBE_WEIGHT]);
     await c.query(`delete from public.methodology_weights where key = $1`, [PROBE_WEIGHT]);
