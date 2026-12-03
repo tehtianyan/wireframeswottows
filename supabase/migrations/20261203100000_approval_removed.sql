@@ -45,6 +45,23 @@ declare
   total bigint := 0;
 begin
   foreach t in array kinds loop
+    -- AN ARCHIVED WORKSHOP'S ROWS ARE MIGRATED TOO, so the freeze trigger has
+    -- to stand aside for this loop.
+    --
+    -- `refuse_if_workshop_archived` is a PRODUCT rule — nobody may change an
+    -- archived workshop's content — and relabelling a state value to match a
+    -- new CHECK is not that. It is also not optional: the constraint added
+    -- three statements below admits only draft/submitted/archived, so a row
+    -- left at 'approved' because its workshop is frozen would make the whole
+    -- migration fail with a constraint error about data it was not allowed to
+    -- fix. Production had archived workshops and dev had none, which is why
+    -- this surfaced only on the real deploy.
+    --
+    -- Transactional: this file runs in its own transaction, so if anything
+    -- below raises, the DISABLE rolls back with everything else and the freeze
+    -- is never left off.
+    execute format('alter table public.%I disable trigger %I', t, t || '_not_archived');
+
     -- The attribution check refers to approved/rejected, so it has to go before
     -- those values do.
     execute format(
@@ -76,9 +93,33 @@ begin
       alter table public.%I add constraint %I
         check (state in ('draft', 'submitted', 'archived'))$f$,
       t, t || '_state_check');
+
+    execute format('alter table public.%I enable trigger %I', t, t || '_not_archived');
   end loop;
 
   raise notice 'approval removed from % object row(s) in total', total;
+end $$;
+
+-- THE FREEZE IS BACK ON, ASSERTED RATHER THAN ASSUMED.
+--
+-- A migration that turns a guard off and forgets to turn it on leaves an
+-- archived workshop writable for ever, silently — which is the shape of a
+-- revocation that does not revoke, and this schema has shipped that twice.
+-- `tgenabled = 'O'` is the default "fires on origin"; 'D' is disabled.
+do $$
+declare
+  n int;
+begin
+  select count(*) into n
+    from pg_trigger g
+    join pg_class c on c.oid = g.tgrelid
+    join pg_namespace ns on ns.oid = c.relnamespace
+   where ns.nspname = 'public'
+     and g.tgname = c.relname || '_not_archived'
+     and g.tgenabled = 'D';
+  if n > 0 then
+    raise exception 'approval_removed: % archive-freeze trigger(s) were left disabled', n;
+  end if;
 end $$;
 
 -- ------------------------------------------------------------- what must hold

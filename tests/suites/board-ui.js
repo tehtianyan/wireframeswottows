@@ -808,6 +808,22 @@ runSuite("board-ui", async ({ results: r }) => {
     /assist && !canAdd/.test(board),
     "somebody with no composer — an observer — still reaches the assistant, rather than losing it with the textarea",
   );
+  // THE TRIGGER IS GATED ON AVAILABILITY, NOT ON THE ELEMENT EXISTING.
+  //
+  // `aiSlot` is a React element, so it is truthy even when `AiActionPanel`
+  // renders null — and the moment UAT b.ii removed the only capture-stage
+  // function, the sparkle went on being drawn and opened an empty popover.
+  // Returning null is enough for a column, which simply does not appear, and
+  // has never been enough for a trigger. Found by photographing the board for
+  // the release walkthrough, with every check green.
+  r.ok(
+    /assistantAvailable/.test(board) && /useStageAssistantAvailable/.test(board),
+    "the composer's assistant asks whether anything is OFFERED before it renders a trigger",
+  );
+  r.ok(
+    /aiSlot && assistantAvailable/.test(board),
+    "...and that answer gates the slot, so an element that renders nothing cannot light a button",
+  );
 
   // Two panels of chrome between the header and the wall became one row.
   r.ok(

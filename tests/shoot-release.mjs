@@ -155,6 +155,23 @@ if (fac) {
       await page.waitForTimeout(1200);
     },
   });
+  // The countdown's presets. OPENED, NEVER STARTED: a popover is this
+  // browser's own state, where starting a timer would announce a clock to
+  // everybody in the workshop. The control is absent before this release, so
+  // this shot simply does not exist in a BEFORE run, which is the honest way
+  // for it to be missing.
+  await shoot(fac, "timer", `${UI}/w/${best.w.id}/stage/${best.board.key}`, {
+    waitFor: "[data-note-id]",
+    before: async (page) => {
+      const btn = await page.$('button[title^="Start a countdown"]');
+      if (!btn) {
+        console.log("    (no timer control on this deployment)");
+        return;
+      }
+      await btn.click();
+      await page.waitForTimeout(600);
+    },
+  });
   if (best.relate) {
     await shoot(fac, "matrix-facilitator", `${UI}/w/${best.w.id}/stage/${best.relate.key}`, {
       waitFor: "[data-matrix-grid], [data-relationship-grid], table",

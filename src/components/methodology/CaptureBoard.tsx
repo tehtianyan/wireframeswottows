@@ -29,6 +29,7 @@ import { useFactorChannel, type ChannelStatus } from "@/lib/useFactorChannel";
 import { useWorkshopPresenceContext } from "@/lib/workshop-presence";
 import { boardColumns } from "@/lib/grid";
 import { authorColours, authorTint } from "@/lib/authors";
+import { useStageAssistantAvailable } from "./StageAssistant";
 import type { PresentMember } from "@/lib/useWorkshopPresence";
 import {
   objectKindsApi,
@@ -271,6 +272,13 @@ export function CaptureBoard({
   };
 
   const focusedKey = (stage.config["factor_category_key"] as string | undefined) ?? "";
+
+  // Does the assistant have anything to offer on THIS stage? The same question
+  // `StageAssistant` asks, through the same query key, so it costs no extra
+  // request and the two surfaces cannot disagree about whether to show a
+  // trigger. See where `assist` is passed for why the element's existence is
+  // not the answer.
+  const assistantAvailable = useStageAssistantAvailable(workshopId, stage.key);
 
   // A facilitator works across the whole wall; everyone else adds to the stage
   // they are on. NOTE this is an AFFORDANCE, not a boundary: the create
@@ -1504,7 +1512,20 @@ export function CaptureBoard({
               ? { voteState: { name: voteDefinition.name, remaining: remainingIn(category.key),
                                total: voteDefinition.constraint_total ?? 0 } }
               : {})}
-            {...(category.key === focusedKey && aiSlot ? { assist: aiSlot } : {})}
+            {...(/* THE GATE IS AVAILABILITY, NOT THE ELEMENT (UAT b.ii
+                     fallout). `aiSlot` is a React element, so it is truthy
+                     even when `AiActionPanel` renders null — which is exactly
+                     what happened the moment b.ii removed the only capture
+                     function: the sparkle went on being drawn beside the
+                     composer and opened an empty popover. Returning null is
+                     enough for a COLUMN, which simply does not appear, and
+                     has never been enough for a TRIGGER. Same shape as
+                     `scope='object'` with an empty `applies_to`. Found by
+                     photographing the board for the release walkthrough,
+                     with every check green. */
+              category.key === focusedKey && aiSlot && assistantAvailable
+                ? { assist: aiSlot }
+                : {})}
             {...(renderThemeRating ? { renderThemeRating } : {})}
             drag={dragging.drag}
             target={dragging.target}

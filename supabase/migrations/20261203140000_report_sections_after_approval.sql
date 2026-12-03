@@ -64,9 +64,31 @@ update public.methodology_stages ms
  where ms.config ? 'report_types';
 
 -- ------------------------------------------- 2. the rows already materialised
-update public.report_sections
+--
+-- A PUBLISHED REPORT'S SECTIONS ARE LEFT ALONE, AND THAT IS THE RIGHT ANSWER
+-- RATHER THAN A WAY ROUND THE TRIGGER.
+--
+-- `report_children_immutable` refuses writes to the sections of a published or
+-- archived report, and unlike the archive freeze (which 20261203100000 does
+-- stand down, with its reasoning) this one is not in the way of a schema
+-- change — it is protecting the RECORD OF WHAT WAS PUBLISHED. Rewriting it
+-- would edit history to match a rule written afterwards.
+--
+-- Nothing is lost by skipping them. Publishing writes an immutable SNAPSHOT
+-- and that is what a reader is served, so a stale `"state": "approved"` on a
+-- published section changes nothing anybody sees. What has to hold is narrower
+-- than "no row anywhere pins a state": no section that will RENDER AGAIN pins
+-- one. A published report never will.
+--
+-- Production had published reports and dev had none, which is why this
+-- surfaced only on the real deploy — the same shape as the archived workshops
+-- in 20261203100000.
+update public.report_sections rs
    set source = source - 'state'
- where source ? 'state';
+  from public.reports r
+ where r.id = rs.report_id
+   and rs.source ? 'state'
+   and r.state not in ('published', 'archived');
 
 -- ------------------------------------------------------------- what must hold
 do $$
@@ -95,11 +117,30 @@ begin
       'render empty, because no object can be approved', n_cfg, offenders;
   end if;
 
-  -- 2. Nor does any row already written.
-  select count(*) into n_rows from public.report_sections where source ? 'state';
+  -- 2. Nor does any row that will RENDER AGAIN. A published or archived
+  --    report is exempt by design — see the update above — so the check is
+  --    phrased about the rows the rule is actually about rather than about
+  --    every row in the table.
+  select count(*) into n_rows
+    from public.report_sections rs
+    join public.reports r on r.id = rs.report_id
+   where rs.source ? 'state' and r.state not in ('published', 'archived');
   if n_rows > 0 then
-    raise exception '% existing report_sections row(s) still pin a state — an '
+    raise exception '% live report_sections row(s) still pin a state — an '
       'existing draft report would render blank', n_rows;
+  end if;
+
+  -- AND THE EXEMPTION IS NAMED, not silent. An exempt row is a real state and
+  -- somebody reading this database a year from now should find out from the
+  -- migration rather than from a puzzling jsonb key.
+  select count(*) into n_rows
+    from public.report_sections rs
+    join public.reports r on r.id = rs.report_id
+   where rs.source ? 'state' and r.state in ('published', 'archived');
+  if n_rows > 0 then
+    raise notice '% section(s) of published or archived reports keep their '
+      'state pin — they render from their snapshot and are the record of what '
+      'was published', n_rows;
   end if;
 
   -- 3. AND THE SECTIONS THEMSELVES SURVIVED, with their sources.
