@@ -74,7 +74,6 @@ function WorkshopOverview() {
     (activitiesQuery.data ?? []).map((a) => [a.stage_key, a]),
   );
   const factors = factorsQuery.data ?? [];
-  const awaitingReview = factors.filter((f) => f.state === "submitted").length;
   // The same rule the stage header's navigation uses, from the same module —
   // two surfaces listing stages by different rules is how one of them ends up
   // offering a stage the other hides. ONE PARTITION: the flow the room walks,
@@ -109,10 +108,27 @@ function WorkshopOverview() {
           {workshop.objective && (
             <p className="mt-2 max-w-2xl text-sm text-muted-foreground">{workshop.objective}</p>
           )}
+          {/* TWO FIGURES HERE COULD NO LONGER BE TRUE, AND BOTH WERE STILL
+              PRINTED. Found by photographing this screen for the feature
+              walkthrough, with every check green — the seventh defect in this
+              project found by looking.
+
+              "N awaiting review" counted factors in `submitted`, which is the
+              RESTING state since approval was removed: it read "12 awaiting
+              review" over a workshop where nothing was waiting for anybody,
+              and would have gone on doing so for ever, rising as the room did
+              more work. A signal that cannot vary is removed, not left
+              reading a constant.
+
+              "20 votes per participant" read `workshops.votes_per_participant`
+              — the column named after one methodology's vocabulary that the
+              per-category allowance replaced. It is kept for history and is
+              not read anywhere else; this line was the last reader, and it was
+              reporting an allowance four times the real one. The live figure
+              belongs on the board, where it is set and where it is spent, not
+              in a second place that can drift from it. */}
           <p className="mt-3 font-mono text-xs text-muted-foreground">
             {factors.length} factors captured
-            {awaitingReview > 0 && ` · ${awaitingReview} awaiting review`}
-            {workshop.votes_per_participant > 0 && ` · ${workshop.votes_per_participant} votes per participant`}
           </p>
 
           {/* THE ROSTER AND THE TRAIL ARE REFERENCE, NOT THE WORK.

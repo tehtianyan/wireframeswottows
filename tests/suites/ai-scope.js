@@ -17,7 +17,17 @@
 // These checks are deliberately SHAPE checks, not model calls: they assert what
 // the server offers, what it refuses, and that every declared output_kind can
 // be rendered. That is free, deterministic, and is where the bug actually was.
+import fs from "node:fs";
+import path from "node:path";
 import { runSuite, clients } from "../lib/harness.js";
+
+// A couple of the claims below are about what the SERVER READS rather than
+// what it returns, and an endpoint cannot be asked that. The context builder's
+// budget is one of them: the wrong source produced a plausible number, so the
+// response looked fine and the prompt was being lied to.
+const SRC = (p) => fs.readFileSync(path.join(process.cwd(), p), "utf8");
+const code = (src) =>
+  src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^[ \t]*\/\/.*$/gm, "");
 
 // One section makes a real, paid model call, so it is opt-in like the ai suite.
 // Everything else is a shape check against what the server offers and refuses —
@@ -168,6 +178,37 @@ runSuite("ai-scope", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
     "an object outside this workshop is a 404, never a context the model gets to see",
     foreign.error?.message);
 
+  // ================================================================
+  r.section("the budget the assistant is told is the budget people had");
+  // ================================================================
+  //
+  // ABOVE THE --with-ai EARLY RETURN, deliberately. These cost nothing and
+  // must run on every pass; put below it they would be skipped by default,
+  // which is how a check comes to pass for the wrong reason — it never ran.
+  //
+  // §4.12's whole job is to read a total AGAINST its budget — 18 of 20 is a
+  // near-unanimous grid and 18 of 5 is four people's worth — so a wrong budget
+  // makes the one thing that prompt exists for impossible.
+  //
+  // `weightScaleContext` read `workshops.votes_per_participant`, the column
+  // the per-category allowance replaced, and so told the model 20 when the
+  // real pool was 5 per grid. It now goes through the same resolver the
+  // endpoints use, which is the point: ONE answer to "what is the allowance",
+  // not a second one for the assistant.
+  const aiSrc = SRC("pkg/handlers/ai_context.go");
+  r.ok(
+    !/votes_per_participant/.test(code(aiSrc)),
+    "the AI context does not read the retired workshop-wide vote column",
+  );
+  r.ok(
+    /applyWorkshopBudgetOverride/.test(code(aiSrc)),
+    "...it resolves the allowance through the same override the endpoints use",
+  );
+  r.ok(
+    /budget_scope/.test(code(aiSrc)),
+    "...and reports the SCOPE with it: 5 means something different per grid than across a workshop",
+  );
+
   // ---- the narrative shape the renderer depends on ----
   if (!withAI) {
     r.note("live narrative render check skipped — pass --with-ai to include it; it costs real money");
@@ -200,4 +241,5 @@ runSuite("ai-scope", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
       "accepting a narrative is refused with an honest message, not 'that suggestion no longer exists'",
       accept.error?.message);
   }
+
 });

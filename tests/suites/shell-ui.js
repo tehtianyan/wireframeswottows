@@ -505,6 +505,39 @@ runSuite("shell-ui", async ({ results: r }) => {
   );
 
   // ================================================================
+  // ================================================================
+  r.section("The workshop header prints no figure that cannot be true");
+  // ================================================================
+  //
+  // TWO STALE FIGURES SURVIVED THE RELEASE AND WERE STILL ON THE FIRST SCREEN
+  // OF EVERY WORKSHOP. Found by photographing the overview for the feature
+  // walkthrough, with every check green.
+  //
+  //   * "N awaiting review" counted factors in `submitted`, which became the
+  //     RESTING state when approval was removed — so it read "12 awaiting
+  //     review" over a workshop where nothing was waiting for anybody, and
+  //     would have risen as the room did more work.
+  //   * "20 votes per participant" read `workshops.votes_per_participant`,
+  //     the column the per-category allowance replaced. It is kept for history
+  //     and read nowhere else; this was its last reader, quoting an allowance
+  //     four times the real one.
+  //
+  // Both are the shape this codebase keeps removing: a signal that cannot
+  // vary, and a field nothing should read still being read.
+  const overviewSrc = codeOnly(read("src", "routes", "w.$workshopId.overview.tsx"));
+  r.ok(
+    !/awaiting review/i.test(overviewSrc),
+    "the overview header does not claim anything is awaiting review — nothing is, since approval was removed",
+  );
+  r.ok(
+    !/votes_per_participant/.test(overviewSrc),
+    "...nor quote the retired workshop-wide vote column, which the per-category allowance replaced",
+  );
+  r.ok(
+    !/state === "submitted"/.test(overviewSrc),
+    "...and does not count the resting state as if it meant something",
+  );
+
   r.section("The session timer (UAT a.iii)");
   // ================================================================
   const timer = codeOnly(read("src", "components", "methodology", "SessionTimer.tsx"));

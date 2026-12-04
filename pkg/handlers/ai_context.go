@@ -710,19 +710,28 @@ func buildObjectContext(ctx context.Context, pool *pgxpool.Pool,
 // total can be read against what was available rather than in the abstract.
 //
 // THE SCALE IS CONFIGURATION. Nothing here hardcodes a bound, a step or a
-// budget, and the per-workshop votes_per_participant override is applied so the
-// number quoted is the one people actually had.
+// budget, and the per-workshop override is applied so the number quoted is the
+// one people actually had.
+//
+// IT READS THE OVERRIDE THE PRODUCT ACTUALLY USES, which it did not until
+// 2026-12-04. This went to `workshops.votes_per_participant` — the column named
+// after one methodology's vocabulary that `workshop_weight_budgets` replaced —
+// so after the per-category change it told the model the allowance was 20 when
+// the real pool was 5 per grid. The §4.12 prompt exists to read a total
+// AGAINST its budget, which is the one thing a wrong budget makes impossible:
+// 18 of 20 is a near-unanimous grid and 18 of 5 is four people's worth.
+//
+// It also now reports the SCOPE, because "5" means something different
+// depending on whether it is counted per grid or across the workshop, and a
+// model given the number without the unit will read it as the latter.
 func weightScaleContext(ctx context.Context, pool *pgxpool.Pool,
 	m *methodology.Methodology, workshopID string) []map[string]interface{} {
 
-	var override int
-	_ = pool.QueryRow(ctx,
-		`select coalesce(votes_per_participant, 0) from public.workshops where id = $1`,
-		workshopID).Scan(&override)
+	defs := applyWorkshopBudgetOverride(ctx, pool, workshopID, m.Weights)
 
 	out := []map[string]interface{}{}
-	for i := range m.Weights {
-		d := &m.Weights[i]
+	for i := range defs {
+		d := &defs[i]
 		if d.AppliesTo != "factor" {
 			continue
 		}
@@ -738,14 +747,16 @@ func weightScaleContext(ctx context.Context, pool *pgxpool.Pool,
 			entry["labels"] = d.ScaleLabels
 		}
 		if d.ConstraintType == weights.ConstraintBudget {
-			total := d.ConstraintTotal
-			if override > 0 {
-				o := float64(override)
-				total = &o
+			// Already resolved against `workshop_weight_budgets` above, so
+			// there is no second override to apply here — and no second place
+			// for the two to disagree about what the allowance is.
+			if d.ConstraintTotal != nil {
+				entry["budget_per_participant"] = *d.ConstraintTotal
 			}
-			if total != nil {
-				entry["budget_per_participant"] = *total
-			}
+			// WHAT THE POOL IS COUNTED OVER. Without it a budget of 5 reads as
+			// five votes for the whole workshop, which is a quarter of what
+			// somebody actually had to spend.
+			entry["budget_scope"] = d.ConstraintScope
 		}
 		out = append(out, entry)
 	}
