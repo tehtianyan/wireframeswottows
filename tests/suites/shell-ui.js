@@ -500,8 +500,38 @@ runSuite("shell-ui", async ({ results: r }) => {
   // The toggle is a DEFAULT change, not a removal: somebody who prefers dark
   // must still be able to choose it, and their choice must still be read back.
   r.ok(
-    /toggleTheme/.test(uiPrefs) && /localStorage\.setItem\(THEME_KEY/.test(uiPrefs),
+    /toggleTheme/.test(uiPrefs) && /localStorage\.setItem\(/.test(uiPrefs),
     "...and dark is still reachable and still remembered",
+  );
+
+  // A DEFAULT IS NOT A CHOICE, AND THIS CHECK USED TO SAY OTHERWISE.
+  //
+  // It asserted `localStorage.setItem(THEME_KEY` appeared ANYWHERE in the
+  // file — which the defect itself satisfied. The stamping effect wrote the
+  // active theme on every mount, so the first page view recorded the default
+  // as though somebody had picked it, and the 14 November switch to day mode
+  // could never reach a browser that had already loaded the product. The
+  // check was green throughout, because "the theme is remembered" is not the
+  // claim that matters: "a CHOICE is remembered" is.
+  //
+  // So it now asserts WHERE the write happens, which is the thing that was
+  // wrong. Verified red by moving the setItem back into the stamping effect.
+  const stampEffect = /const root = document\.documentElement;[\s\S]*?\}, \[theme\]\);/.exec(uiPrefs)?.[0] ?? "";
+  r.ok(
+    stampEffect !== "" && !/localStorage\.setItem/.test(stampEffect),
+    "the effect that stamps the mode on <html> persists nothing — it runs on first mount, so a write there records a preference nobody expressed",
+  );
+  const toggleFn = /toggleTheme: \(\) => \{[\s\S]*?\},/.exec(uiPrefs)?.[0] ?? "";
+  r.ok(
+    /localStorage\.setItem/.test(toggleFn),
+    "...and the press that changes the mode is what records it",
+  );
+  // The old key held the old default for every existing browser, and is
+  // indistinguishable from a real preference. Reading it would reinstate the
+  // bug for exactly the people who reported it.
+  r.ok(
+    !/getItem\(RETIRED_THEME_KEY\)/.test(uiPrefs) && /removeItem\(RETIRED_THEME_KEY\)/.test(uiPrefs),
+    "...and the retired key is cleared rather than read, so a pre-2026-12-04 'dark' cannot override the default",
   );
 
   // ================================================================
