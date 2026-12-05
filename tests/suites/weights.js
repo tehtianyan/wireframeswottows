@@ -271,11 +271,29 @@ runSuite("weights", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS }) => {
     r.ok(back?.budget === BUDGET,
       "...and the figure is the configured one again, not unlimited", back?.budget);
 
-    const notBudgeted = await F("PUT", `/workshops/${WS}/weights/theme_priority/budget`,
-      { constraint_total: 3 });
-    r.ok(!notBudgeted.success,
-      "a weight with no pool cannot be given an allowance — that is a category error, not a smaller number",
-      notBudgeted.error?.message);
+    // THE SUBJECT IS FOUND BY SHAPE, NOT NAMED (rewritten 2026-12-06).
+    // This posted to `theme_priority`, which item 8 deleted — so the refusal
+    // would have become a 404 and the check would have passed for the wrong
+    // reason, proving only what the `no-such-weight` check below already
+    // proves. The claim is about a weight that EXISTS and has no pool, so the
+    // suite asks the API for one.
+    const unpooled = (await F("GET", `/workshops/${WS}/weights`)).data.definitions
+      .find((d) => d.constraint_type !== "budget");
+    r.ok(Boolean(unpooled), "the methodology has a weight with no pool to try this on",
+      unpooled?.key);
+    if (unpooled) {
+      const notBudgeted = await F("PUT", `/workshops/${WS}/weights/${unpooled.key}/budget`,
+        { constraint_total: 3 });
+      r.ok(!notBudgeted.success,
+        "a weight with no pool cannot be given an allowance — that is a category error, not a smaller number",
+        notBudgeted.error?.message);
+      // AND THE TWO REFUSALS ARE DIFFERENT, which is the half that the deleted
+      // key would have hidden: "you cannot budget this" is not "there is no
+      // such weight", and a facilitator acting on the wrong one goes looking
+      // for a weight that is sitting in front of them.
+      r.ok(notBudgeted.error?.code !== "NOT_FOUND",
+        "...and it is not reported as an unknown weight", notBudgeted.error?.code);
+    }
 
     const unknown = await F("PUT", `/workshops/${WS}/weights/no-such-weight/budget`,
       { constraint_total: 3 });

@@ -232,19 +232,30 @@ runSuite("participant-flow", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS 
     r.section("the board reads its weight from config, never by name");
 
     const board = SRC("components/methodology/CaptureBoard.tsx");
-    r.ok(board.includes("synthesisWeightKeys(methodology.stages)"),
-      "the board asks the methodology which theme weights exist");
-    r.ok(board.includes('d.applies_to === "synthesis"'),
-      "and resolves them against synthesis-applicable definitions");
+    // REWRITTEN 2026-12-06 (item 8). This asked whether the board resolves the
+    // SYNTHESIZE stage's declared theme weights — the mechanism behind the 1-5
+    // theme rating, which is removed. The rule it was really protecting is
+    // unchanged and is now asserted against the signal that replaced it: the
+    // board finds its weight from CONFIG, by shape, and never by a key.
+    r.ok(board.includes('d.applies_to === "factor" && d.constraint_type === "budget"'),
+      "the board finds its weight by SHAPE — a factor weight with a budget");
+    r.ok(board.includes("const themeVoteTotal"),
+      "and a theme's priority is the sum of its notes' votes");
     // THE SAME BUG THE WEIGHTS PACKAGE FORBIDS. A literal key here would make
-    // the rating SWOT-specific exactly as a literal 'vote' would.
+    // the figure SWOT-specific exactly as a literal 'vote' would.
     const srcTree = ["components/methodology/CaptureBoard.tsx",
       "components/methodology/ThemeRating.tsx", "lib/stages.ts"];
     for (const f of srcTree) {
       r.ok(!code(SRC(f)).includes("theme_priority"),
         `${f} does not hardcode the weight key`);
     }
+    // ThemeRating SURVIVES, and its own rules with it: the TOWS matrix rates an
+    // ACTION 1-5 (2026-11-09), which is a different weight on a different kind
+    // and was not what item 8 removed. Deleting the component because its
+    // SWOT-TOWS theme caller went would have taken that with it.
     const rating = SRC("components/methodology/ThemeRating.tsx");
+    r.ok(code(SRC("components/methodology/TowsMatrix.tsx")).includes("<ThemeRating"),
+      "the rating control itself stays — the TOWS matrix rates actions with it");
     r.ok(rating.includes("definition.per_participant"),
       "the rater count is shown only for a per-participant weight");
     r.ok(rating.includes("definition.allowed_roles"),
@@ -410,41 +421,50 @@ runSuite("participant-flow", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS 
       "prioritization kept its vote budget through the config merge",
       pri?.config?.votes_per_participant);
 
-    r.section("a theme is rateable because the methodology says so");
+    // ================================================================
+    // THE 1-5 THEME RATING IS GONE (UAT 2026-12-06, item 8)
+    // ================================================================
+    //
+    // "The Theme Priority of 1-5 range should be removed altogether (not just
+    // from the Facilitator's view). Instead, the platform prioritizes based on
+    // the total votes of the post-it notes within the Theme."
+    //
+    // THIS SECTION USED TO BE THE RATING'S OWN SUITE — the definition's shape,
+    // the scale refusals, the role refusal, the two-rater mean. All of it was
+    // correct and all of it was about a control that no longer exists, so it is
+    // REPLACED rather than renumbered: what is asserted now is that the signal
+    // is gone AND that the one replacing it works, because a check that only
+    // confirmed the absence would pass just as happily if themes had stopped
+    // being prioritisable at all.
+    r.section("the 1-5 theme rating is gone (item 8)");
 
     const theme = all.find((s) => s.key === "theme_generation");
-    r.ok(JSON.stringify(theme?.config?.weights) === '["theme_priority"]',
-      "Theme Analysis declares the weight its objects carry",
-      JSON.stringify(theme?.config?.weights));
+    r.ok(theme?.config?.weights === undefined,
+      "the synthesize stage declares no theme weight — not an empty list, no key at all",
+      JSON.stringify(theme?.config?.weights ?? null));
 
     const defs = (await P("GET", `/workshops/${WS}/weights`)).data.definitions;
-    const tp = defs.find((d) => d.key === "theme_priority");
-    r.ok(Boolean(tp), "the theme weight is defined");
-    r.ok(tp?.applies_to === "synthesis", "it applies to a synthesis", tp?.applies_to);
-    r.ok(Number(tp?.scale_min) === 1 && Number(tp?.scale_max) === 5,
-      "on a 1-5 scale", `${tp?.scale_min}-${tp?.scale_max}`);
-    r.ok(tp?.aggregate === "mean", "aggregated as a mean", tp?.aggregate);
-    r.ok(tp?.per_participant === true, "one rating per person", tp?.per_participant);
-    // WHO RATES A THEME CHANGED DIRECTION (UAT b.v, 2026-12-03).
-    //
-    // It was participants only, on a separation of duties: the facilitator
-    // decides when rating stops, so their own rating averaged in would carry
-    // more weight than anybody else's. Participants no longer touch themes at
-    // all — "participants no longer create themes, and no longer see themes"
-    // — which made a participants-only weight a control with NO HOLDER, the
-    // defect shape this codebase keeps removing. So it moved, and this check
-    // moved with it rather than being deleted.
-    r.ok(JSON.stringify(tp?.allowed_roles) === '["facilitator","analyst"]',
-      "the people running the analysis rate the themes — participants see them read-only (b.v)",
-      JSON.stringify(tp?.allowed_roles));
-    r.ok(!tp?.allowed_roles?.includes("participant"),
-      "...and a participant is not among them, which is the half b.v asked for",
-      JSON.stringify(tp?.allowed_roles));
+    r.ok(!defs.some((d) => d.key === "theme_priority"),
+      "theme_priority is not defined any more",
+      defs.map((d) => d.key).join(","));
+    // ONE PRIORITY SIGNAL, NOT TWO, which is the reason this was removed rather
+    // than merely hidden: the room voted on notes AND rated the themes those
+    // notes sit in, with nothing saying which won when they disagreed.
+    r.ok(!defs.some((d) => d.applies_to === "synthesis"),
+      "...and SWOT-TOWS declares no synthesis weight at all",
+      defs.filter((d) => d.applies_to === "synthesis").map((d) => d.key).join(","));
 
     // ================================================================
-    // It actually works, end to end, with no Go written for it
+    // A theme's priority is the sum of its notes' votes
     // ================================================================
-    r.section("a facilitator rates a theme through the generic weights route");
+    r.section("a theme's priority is the sum of its notes' votes (items 5 and 8)");
+
+    // FOUND BY SHAPE, as the board finds it — a factor weight with a budget.
+    // Reading a key out of this test would make the suite agree with itself and
+    // not with the configuration.
+    const voteDef = defs.find((d) => d.applies_to === "factor" && d.constraint_type === "budget");
+    r.ok(Boolean(voteDef), "a budgeted factor weight exists for a theme to be ranked by",
+      voteDef?.key);
 
     const factors = (await P("GET", `/workshops/${WS}/factors`)).data;
     const strengths = factors.filter((f) => f.category_key === "strength").slice(0, 2);
@@ -452,50 +472,76 @@ runSuite("participant-flow", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS 
       title: "flow-probe theme",
       evidence: { factor: strengths.map((f) => f.id) },
     });
-    r.ok(mk.success, "a theme to rate", mk.error?.message);
+    r.ok(mk.success, "a theme over two notes", mk.error?.message);
     if (mk.data) created.syntheses.push(mk.data.id);
     const T = mk.data?.id;
 
-    let set = await F("PUT", `/workshops/${WS}/syntheses/${T}/weights/theme_priority`,
-      { value: 4 });
-    r.ok(set.success, "a facilitator may rate it 4", set.error?.message);
+    // VOTED AS THE ANALYST, on purpose. The analyst may vote (the weight's
+    // allowed_roles include them) and the demo workshop's seeded votes belong
+    // to the facilitator and the participant, so this pool is the one that can
+    // be spent without destroying state other suites assert against.
+    //
+    // THE FIGURES ARE DERIVED FROM THE REMAINING ALLOWANCE, never written as
+    // literals. `weights.js` only ever worked on a board nobody had voted on,
+    // and seventeen of its checks went red about a budget working exactly as
+    // configured; a pair of hardcoded numbers here would be the same trap.
+    const beforeW = (await A("GET", `/workshops/${WS}/weights`)).data;
+    const poolSpent = voteDef?.constraint_scope === "category"
+      ? (beforeW?.spent_by_category?.[voteDef.key]?.strength ?? 0)
+      : (beforeW?.spent?.[voteDef?.key] ?? 0);
+    const room = Math.max(0, Number(voteDef?.constraint_total ?? 0) - poolSpent);
+    const cast = [Math.min(2, room), Math.min(1, Math.max(0, room - 2))];
+    const expected = cast[0] + cast[1];
+    r.ok(expected > 0,
+      "the analyst has something left in this pool to vote with",
+      `allowance ${voteDef?.constraint_total}, spent ${poolSpent}`);
 
-    let w = (await F("GET", `/workshops/${WS}/weights`)).data;
-    const total = w.totals.find((t) => t.object_id === T && t.weight_key === "theme_priority");
-    r.ok(Number(total?.value) === 4, "the group figure is 4", total?.value);
-    // TWO NUMBERS, NEVER ONE — the rule the leaderboard and the report follow.
-    // A figure with no backing reads as agreement when one person produced it.
-    r.ok(Number(total?.voters) === 1, "and it says one person is behind it", total?.voters);
-    r.ok(Number(w.mine.find((v) => v.object_id === T)?.value) === 4,
-      "the rater's own rating comes back to them");
-
-    r.section("the scale is enforced from the definition, not from the client");
-    for (const bad of [0, 6, 2.5]) {
-      const refused = await F("PUT", `/workshops/${WS}/syntheses/${T}/weights/theme_priority`,
-        { value: bad });
-      r.ok(!refused.success, `${bad} is refused`, refused.error?.message ?? "accepted");
+    const voted = [];
+    for (let i = 0; i < strengths.length && i < cast.length; i++) {
+      if (cast[i] <= 0) continue;
+      const put = await A(
+        "PUT", `/workshops/${WS}/factors/${strengths[i].id}/weights/${voteDef.key}`,
+        { value: cast[i] });
+      r.ok(put.success, `${cast[i]} on note ${i + 1}`, put.error?.message);
+      if (put.success) voted.push(strengths[i].id);
     }
 
-    r.section("a role outside allowed_roles is refused");
-    // THE ASSERTION THAT CATCHES SOMEBODY WIDENING THE ROLES AGAIN, now
-    // pointed at the participant — which is exactly what b.v withdrew. A
-    // participant is a full member of this workshop with every other
-    // permission on it (they capture, they vote), so a refusal here can only
-    // come from allowed_roles and not from membership. That distinction is
-    // what a weights check got wrong once before: it asserted a participant
-    // could not set a restricted weight while they were not a member of that
-    // workshop at all, so the 403 proved nothing.
-    const asPart = await P("PUT", `/workshops/${WS}/syntheses/${T}/weights/theme_priority`,
-      { value: 5 });
-    r.ok(!asPart.success, "a participant may not rate a theme (b.v)", asPart.error?.message ?? "accepted");
-    r.ok(/role/i.test(asPart.error?.message ?? ""),
-      "...and the refusal is about their ROLE, not about membership or the scale",
-      asPart.error?.message);
-    // And the refusal did not quietly record anything.
-    w = (await F("GET", `/workshops/${WS}/weights`)).data;
-    r.ok(Number(w.totals.find((t) => t.object_id === T)?.voters) === 1,
-      "the refused rating left the figure alone",
-      w.totals.find((t) => t.object_id === T)?.voters);
+    const afterW = (await A("GET", `/workshops/${WS}/weights`)).data;
+    const noteTotals = strengths.map((f) =>
+      Number(afterW.totals.find(
+        (t) => t.object_id === f.id && t.weight_key === voteDef.key)?.value ?? 0));
+    // The THEME's figure is the sum of its members' totals — the arithmetic the
+    // board does, asserted against the API's own per-note numbers rather than
+    // against what was cast, so a seeded vote from somebody else is included
+    // exactly as it is on screen.
+    r.ok(noteTotals.reduce((a, b) => a + b, 0) >= expected,
+      "every vote cast reaches the notes the theme cites",
+      `${noteTotals.join(" + ")} >= ${expected}`);
+    // AND THE SUM IS NOT THE NOTE COUNT, which is the defect item 5 reported:
+    // the header used to show 2 for this theme however the room had voted.
+    r.ok(noteTotals.reduce((a, b) => a + b, 0) !== strengths.length,
+      "...and the theme's figure is therefore not its note count",
+      `votes ${noteTotals.reduce((a, b) => a + b, 0)} vs ${strengths.length} notes`);
+
+    r.section("the retired key is refused, not silently recorded");
+    // A WRITE TO A DELETED DEFINITION MUST FAIL. If it were accepted the rows
+    // would accumulate unread — a control removed from the UI whose endpoint
+    // still works is how a "removed" feature comes back by the side door.
+    const stale = await F("PUT", `/workshops/${WS}/syntheses/${T}/weights/theme_priority`,
+      { value: 4 });
+    r.ok(!stale.success, "rating a theme 1-5 is refused outright",
+      stale.error?.message ?? "accepted");
+    const leftovers = await c.query(
+      `select count(*)::int as n from public.weights
+        where workshop_id = $1 and weight_key = 'theme_priority' and object_id = $2`,
+      [WS, T]);
+    r.ok(leftovers.rows[0].n === 0, "...and nothing was written", leftovers.rows[0].n);
+
+    // Restore the analyst's pool: these votes were cast by a probe, not by the
+    // room, and leaving them would feed every other suite's totals.
+    for (const id of voted) {
+      await A("PUT", `/workshops/${WS}/factors/${id}/weights/${voteDef.key}`, { value: null });
+    }
 
     r.section("the mean is a mean, across two real people");
     // SWOT-TOWS's own weight allows one role, so a two-rater average cannot be
@@ -518,8 +564,8 @@ runSuite("participant-flow", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS 
     r.ok(a.success && b.success, "two people rate the same theme 2 and 4",
       a.error?.message ?? b.error?.message);
 
-    w = (await P("GET", `/workshops/${WS}/weights`)).data;
-    const probe = w.totals.find((t) => t.object_id === T && t.weight_key === PROBE_WEIGHT);
+    const probeW = (await P("GET", `/workshops/${WS}/weights`)).data;
+    const probe = probeW.totals.find((t) => t.object_id === T && t.weight_key === PROBE_WEIGHT);
     r.ok(Number(probe?.value) === 3,
       "the group figure is 3 — the mean, not the sum of 6", probe?.value);
     r.ok(Number(probe?.voters) === 2, "from two raters", probe?.voters);
@@ -536,11 +582,15 @@ runSuite("participant-flow", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS 
       "visible_to_roles appears in no other methodology",
       leaked.rows.map((x) => x.key).join(", "));
 
+    // WIDENED 2026-12-06 (item 8): it asked whether `theme_priority` had leaked
+    // OUTSIDE swot-tows, which was the right question while it existed. It is
+    // now defined nowhere at all, so the stronger claim is the one to assert —
+    // and the weaker one would still pass after an accidental re-seed.
     const weightLeak = await c.query(
       `select m.key from public.methodology_weights mw
          join public.methodologies m on m.id = mw.methodology_id
-        where mw.key = 'theme_priority' and m.key <> 'swot-tows'`);
-    r.ok(weightLeak.rowCount === 0, "nor does the theme weight",
+        where mw.key = 'theme_priority'`);
+    r.ok(weightLeak.rowCount === 0, "the theme weight exists in no methodology",
       weightLeak.rows.map((x) => x.key).join(", "));
 
     // Five Forces has rated a synthesis since 2026-09-20 with a DIFFERENT
@@ -654,6 +704,31 @@ runSuite("participant-flow", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS 
       "an unknown stage key is a 404", unknown.error?.message);
 
     // ================================================================
+    r.section("marking complete moves the room on (UAT 2026-12-06, item 7)");
+    // ================================================================
+    //
+    // "When the Facilitator clicks on the 'Mark Complete' button, it should
+    // move on to the next stage."
+    //
+    // SOURCE, because this is a navigation decision and the endpoint was right
+    // before and after: it already closed this stage, already opened the next,
+    // and already said so in a toast — and then left everybody looking at the
+    // stage they had just finished with.
+    r.ok(/useNavigate/.test(shellCode) && /to: "\/w\/\$workshopId\/stage\/\$stageKey"/.test(shellCode),
+      "closing a stage navigates to the next one");
+    // THE SAME `nextUp` THE TOAST NAMES. Two derivations of "which stage is
+    // next" is how a message and a destination come to disagree — the toast
+    // would announce Weakness Discovery while the browser went somewhere else.
+    r.ok(/params: \{ workshopId: workshop\.id, stageKey: nextUp\.key \}/.test(shellCode),
+      "...to the stage the toast names, derived once rather than twice");
+    // ONLY ON CLOSING, AND ONLY WHEN THERE IS A NEXT STAGE. Reopening is a
+    // correction — a facilitator pressing Reopen wants to BE on this stage, so
+    // navigating away would undo the reason they pressed it; and the last stage
+    // in the flow has nowhere to go.
+    r.ok(/if \(complete && nextUp\)/.test(shellCode),
+      "...and not when reopening, nor from the last stage in the flow");
+
+    // ================================================================
     r.section("one grid at a time: the gate marking complete opens (UAT b.i/b.ix)");
     // ================================================================
     //
@@ -714,6 +789,83 @@ runSuite("participant-flow", async ({ baseUrl, results: r, c, DEMO_WORKSHOP: WS 
     const gPending = stageGate(probeStages, undefined);
     r.ok(gPending.reached("s3") && gPending.listed("s2"),
       "before the statuses land everything is open and listed, rather than guessed shut");
+
+    // ================================================================
+    r.section("work ahead of the room is LOCKED, not greyed (UAT 2026-12-06, item 9)");
+    // ================================================================
+    //
+    // "Participants should not see the subsequent grids and stages that they
+    // have not started. Currently it is greyed out but it is still visible.
+    // Please lock it away from view with the words 'Locked' and a padlock
+    // symbol."
+    //
+    // THE REAL FUNCTION, IMPORTED, for the same reason the gate above is: a
+    // rule restated in the test agrees with the test rather than the product.
+    const gPart = stageGate(probeStages, gateActs([]), "participant");
+    const gFac = stageGate(probeStages, gateActs([]), "facilitator");
+
+    r.ok(gPart.locked("s2") && gPart.locked("s3"),
+      "a participant has every unreached stage locked");
+    r.ok(!gPart.locked("s1"),
+      "...and the open one is not locked, which is the stage they are working in");
+    // THE FACILITATOR KEEPS THE GREY, and that is the half that makes this a
+    // role rule rather than a removal: they set up ahead of the room and decide
+    // when a grid opens, so they have to be able to see what is in one.
+    r.ok(!gFac.locked("s2") && !gFac.locked("s3"),
+      "a facilitator sees unreached work greyed, as before — they open it");
+    // LOCKING IS NOT REACHING. Two separate facts: `reached` is about the
+    // SESSION and is the same answer for everybody; `locked` is about the
+    // PERSON. Folding them together would have taken the facilitator's grey
+    // panel with it.
+    r.ok(gPart.reached("s1") === gFac.reached("s1")
+      && gPart.reached("s2") === gFac.reached("s2"),
+      "...and `reached` is unchanged by the role: the session's progress is one answer");
+    // THE STRIP STILL LISTS WHAT IT LISTED. Dropping unreached stages from the
+    // list was the obvious implementation and would have left the padlock
+    // nowhere to appear — and taken the room's map with it.
+    r.ok(gPart.listed("s3") === gFac.listed("s3") && !gPart.listed("s2"),
+      "...and what is LISTED does not depend on the role either — a locked stage is listed and shut");
+    // An unknown role is not a reason to lock anything: absent is permissive
+    // here, the same way the pending gate above is.
+    r.ok(!stageGate(probeStages, gateActs([])).locked("s3"),
+      "a gate asked with no role locks nothing, rather than guessing shut");
+
+    r.section("...and the three surfaces that draw it read that one answer");
+
+    // SOURCE, because every one of these is a rendering decision: the API
+    // returned the same stages, statuses and notes before and after.
+    r.ok(/stageGate\(flow, activitiesQuery\.data, workshop\.my_role\)/.test(shellCode),
+      "the stage header's strip asks the gate with the caller's role");
+    r.ok(/gate\.locked\(s\.key\) && s\.key !== stage\.key/.test(shellCode),
+      "...and the stage you are ON is never locked — a pasted URL still has to work");
+    r.ok(/data-stage-locked="true"/.test(shellCode) && /Locked/.test(shellCode),
+      "...and a locked tile says 'Locked' with a padlock");
+    // NOT A DISABLED LINK: there is no `disabled` on an anchor, and
+    // `pointer-events-none` leaves it in the tab order announcing itself as a
+    // link to a page it will not open.
+    r.ok(!/to="\/w\/\$workshopId\/stage\/\$stageKey"[\s\S]{0,400}data-stage-locked/.test(shellCode),
+      "...and it is not a link at all, rather than a link that refuses");
+
+    const boardSrc = code(SRC("components/methodology/CaptureBoard.tsx"));
+    r.ok(/stageGate\(flow, activitiesQuery\.data, myRole\)/.test(boardSrc),
+      "the capture board asks the same gate with the same role");
+    r.ok(/const categoryLocked = \(key: string\) =>/.test(boardSrc)
+      && /gate\.locked\(stageKey\)/.test(boardSrc),
+      "...and a grid's lock comes from that gate, not re-derived from the role here");
+    // ONE CONDITION WITHHOLDS THE WHOLE OF A GRID'S CONTENTS. Five separate
+    // `&& !locked`s would be five chances to forget the fifth — and the next
+    // control somebody adds to this panel must be withheld by construction.
+    r.ok(/\{!locked && \(\s*<>/.test(boardSrc),
+      "...and everything below the heading is behind ONE !locked, not a test per control");
+    r.ok(/!open && !locked && "opacity-50"/.test(boardSrc),
+      "...and a locked panel is not dimmed as well: two signals for one state read as two problems");
+
+    const listSrc = code(SRC("components/methodology/StageList.tsx"));
+    r.ok(/locked\?\.\(stage\.key\)/.test(listSrc),
+      "the overview's stage tiles read the same answer");
+    const overviewSrc2 = code(SRC("routes/w.$workshopId.overview.tsx"));
+    r.ok(/locked=\{gate\.locked\}/.test(overviewSrc2),
+      "...passed from the gate, so the overview and the strip cannot disagree");
   } finally {
     await c.query(`delete from public.weights where weight_key = $1`, [PROBE_WEIGHT]);
     await c.query(`delete from public.methodology_weights where key = $1`, [PROBE_WEIGHT]);

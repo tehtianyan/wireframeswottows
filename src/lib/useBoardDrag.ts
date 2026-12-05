@@ -163,6 +163,22 @@ export function useBoardDrag({ onDrop, allow }: Options) {
           // note to the theme it is already a member of.
           if (themeId === source.themeId) return null;
           const categoryKey = el.dataset["themeCategory"] ?? "";
+          // SAME CATEGORY ONLY, exactly as the note branches below require.
+          //
+          // THIS BRANCH WAS THE ONLY ONE WITHOUT THE TEST, AND IT IS THE
+          // REPORTED BUG. Dragging a strength onto a theme in the Weakness
+          // panel returned "add to that theme", so the note joined a weakness
+          // theme while keeping `category_key = strength` — and the board
+          // draws a theme at the position of its earliest member, so the
+          // stack appeared in the STRENGTH panel under the weakness theme's
+          // name. The note never moved, which is precisely what UAT saw.
+          //
+          // Falling through rather than returning null is the whole fix: the
+          // theme wrapper sits inside its panel, so the next element in the
+          // hit stack is that panel and the drop means "move it here" — the
+          // same answer the "Move a note to…" select used to give, which is
+          // what the drag is replacing.
+          if (categoryKey !== source.categoryKey) continue;
           return { kind: "theme", categoryKey, themeId };
         }
 

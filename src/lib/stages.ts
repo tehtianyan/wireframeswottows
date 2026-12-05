@@ -170,6 +170,8 @@ export function splitStages(
  *  - `listed` — does this stage belong in the strip? Anything with content, the
  *    open one, and anything completed. A stage nobody has opened and nothing is
  *    in is noise in a row the room glances at mid-session.
+ *  - `locked` — must this stage be shut rather than greyed? True for anybody
+ *    who does not see work ahead of the room. See `seesUnreachedWork`.
  *
  * `statusKnown` IS WHY THE SHAPE IS A FUNCTION AND NOT A PRECOMPUTED SET. The
  * statuses are a second request, and until it lands every stage would read as
@@ -182,15 +184,25 @@ export function splitStages(
 export function stageGate(
   flow: MethodologyStage[],
   activities: { stage_key: string; status: string; marked_complete: boolean }[] | undefined,
+  /**
+   * The caller's role. Absent means "show everything", which is what the
+   * pending state already does — so a reader that has not been taught about
+   * roles withholds nothing rather than locking the room out.
+   */
+  role?: WorkshopRole,
 ): {
   openKey: string | null;
   reached: (key: string) => boolean;
   listed: (key: string) => boolean;
+  /** True when work the room has not reached must be LOCKED away, not greyed. */
+  locked: (key: string) => boolean;
 } {
   // No answer yet — see the note above. Everything is open and everything is
   // listed, so a slow request never hides the session.
   if (!activities) {
-    return { openKey: null, reached: () => true, listed: () => true };
+    return {
+      openKey: null, reached: () => true, listed: () => true, locked: () => false,
+    };
   }
 
   const by = new Map(activities.map((a) => [a.stage_key, a]));
@@ -199,10 +211,56 @@ export function stageGate(
   const reached = (key: string) =>
     key === openKey || Boolean(by.get(key)?.marked_complete);
 
+  const ahead = role === undefined || seesUnreachedWork(role);
+
+  // UNCHANGED BY THE ROLE, DELIBERATELY (item 9). The obvious implementation of
+  // "a participant should not see subsequent stages" was to drop them from this
+  // list — and that would have left the padlock the requirement asks for with
+  // nowhere to appear, and taken the room's map with it. A stage nobody has
+  // opened and nothing is in is still absent, as it has been; one the room has
+  // not reached is LISTED AND LOCKED, which is what a padlock means.
   const listed = (key: string) =>
     reached(key) || (by.get(key)?.status ?? "not_started") !== "not_started";
 
-  return { openKey, reached, listed };
+  const locked = (key: string) => !ahead && !reached(key);
+
+  return { openKey, reached, listed, locked };
+}
+
+/**
+ * MAY THIS PERSON SEE WORK THE ROOM HAS NOT REACHED? (UAT 2026-12-06, item 9.)
+ *
+ * "Participants should not see the subsequent grids and stages that they have
+ * not started. Currently it is greyed out but it is still visible. Please lock
+ * it away from view with the words 'Locked' and a padlock symbol."
+ *
+ * GREYING WAS THE PREVIOUS ANSWER AND THE REASONING FOR IT IS KEPT ABOVE: a
+ * greyed panel says "not yet", which is information, where a missing panel
+ * raises the question of where it went. That argument was about a facilitator's
+ * screen, and it is still right there — they set up ahead of the room, they
+ * decide when a stage opens, and they need to see what is in one before opening
+ * it. It was wrong about everybody else: a participant cannot act on any of it,
+ * and four readable grids on a stage about one of them is the ten-stage wall the
+ * participant flow removed, one screen along.
+ *
+ * SO THE THIRD STATE IS NEITHER GREY NOR ABSENT. A padlock and the word
+ * "Locked" say the same thing the grey said — not yet — while removing the
+ * contents, which is what was asked for. The heading stays, because a
+ * methodology's shape is not a secret and "Weaknesses, locked" is exactly the
+ * signpost the three-step readout is.
+ *
+ * STILL AN AFFORDANCE, NOT A BOUNDARY. The notes behind a locked grid are the
+ * participants' own and there is nothing to protect; the API is unchanged and a
+ * pasted URL still opens the stage, because a facilitator has to be able to send
+ * somebody to one. If this ever needs to be a boundary it belongs in Go, like
+ * every other one.
+ *
+ * ONE PREDICATE, because the strip and the grids are the same question asked of
+ * two surfaces — and two places answering it separately is how `admin` and
+ * `platform_admin` came to disagree.
+ */
+export function seesUnreachedWork(role: WorkshopRole): boolean {
+  return role === "facilitator";
 }
 
 /**

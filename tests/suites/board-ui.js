@@ -274,11 +274,29 @@ runSuite("board-ui", async ({ results: r }) => {
   r.section("The group's figure is on the note");
   // ================================================================
 
-  r.ok(/ScorePill/.test(note), "a note carries the group's prioritization figure");
+  // THE CLAIM IS THE FIGURE, NOT THE COMPONENT (rewritten 2026-12-06).
+  // This asserted `/ScorePill/`, and UAT item 4 removed that bordered chip
+  // from a note that has a vote control — the figure moved INSIDE the control.
+  // Replacing the name with the new one would rebuild the same trap one
+  // component along, so it now asks what actually matters: the note still
+  // reports the group's total, by whichever route.
+  r.ok(
+    /score\.value/.test(note),
+    "a note carries the group's prioritization figure",
+  );
   // TWO NUMBERS, NEVER ONE — the rule the leaderboard and the report follow.
   r.ok(
     /score\.voters/.test(note) && /score\.value/.test(note),
     "...with how many people are behind it, not the total alone",
+  );
+  // AND IT IS STILL DRAWN WHEN THERE IS A VOTE CONTROL BESIDE IT. The whole
+  // risk in item 4 was that "remove the pill" removed the group's number along
+  // with its border, leaving only the caller's own votes on the note — which
+  // reads as the room's verdict and is the misreading the two-numbers rule
+  // exists to prevent. Reverting the fold turns this red.
+  r.ok(
+    /VoteControl vote=\{vote\} score=\{score\}/.test(note),
+    "...including on a note that has a vote control, where the chip itself was removed",
   );
   r.ok(
     /contributors/.test(note),
@@ -368,15 +386,19 @@ runSuite("board-ui", async ({ results: r }) => {
     /<div className="mt-auto shrink-0">/.test(board),
     "the composer is pinned to the foot of the panel, not left wherever the content above ends",
   );
-  // The move-select renders only when there IS something to move, so below the
-  // composer it would have shifted it by its own height in some panels and not
-  // others — the same misalignment from a second cause.
-  const foot = /<div className="mt-auto shrink-0">([\s\S]*?)\n        <\/div>/.exec(board)?.[1] ?? "";
+  // THE MOVE-SELECT IS GONE (UAT 2026-12-06, item 1), so the check about where
+  // it sat went with it rather than being renumbered. What is asserted now is
+  // the thing the removal had to preserve: a cross-panel move is still
+  // REACHABLE, through the drag. A check that merely confirmed the select's
+  // absence would pass just as happily if moving a note between panels had
+  // stopped working altogether, which is the half UAT reported as a bug.
   r.ok(
-    foot.indexOf("Move a note to…") !== -1 &&
-      foot.indexOf("Move a note to…") < foot.indexOf("Add a note…"),
-    "...with the keyboard move-select above it, since that control is conditional and the composer is not",
-    `select at ${foot.indexOf("Move a note to…")}, composer at ${foot.indexOf("Add a note…")}`,
+    !/Move a note to/.test(board),
+    "the per-panel move-select is gone — the drag replaced it",
+  );
+  r.ok(
+    /moveTo\(/.test(board) && /target\.kind === "panel"/.test(board),
+    "...and dropping on a panel still moves the note there, which is what replaced it",
   );
 
   // ================================================================
@@ -1057,4 +1079,222 @@ runSuite("board-ui", async ({ results: r }) => {
     /canMove={canRestructure}/.test(board),
     "taking a note OUT of a theme follows the theme rule, not the note rule — they are different questions",
   );
+
+  // ================================================================
+  r.section("Dropping a note in another panel MOVES it (UAT 2026-12-06, item 1)");
+  // ================================================================
+  //
+  // THE REPORTED BUG, AND THE ONE REAL BUG OF THE SEVEN. Dragging a strength
+  // onto a theme in the Weakness panel "only opens a new theme within the
+  // Strength grid but with the Weakness theme's name". It did: the theme branch
+  // of `resolveTarget` was the only branch with no same-category test, so the
+  // drop resolved to "add to that theme" and the note joined a weakness theme
+  // while keeping `category_key = strength` — and the board draws a theme at
+  // its earliest member's position, so the stack appeared in the panel the note
+  // had never left.
+  //
+  // ASSERTED AS THE SYMMETRY, not as a line of code: every branch that can
+  // accept a drop requires the categories to match. Delete the guard from any
+  // one of them and this goes red.
+  const themeBranch =
+    /const themeId = el\.dataset\["themeId"\];[\s\S]*?\n        \}/.exec(drag)?.[0] ?? "";
+  r.ok(themeBranch.length > 0, "the drag's theme branch can be identified");
+  r.ok(
+    /categoryKey !== source\.categoryKey/.test(themeBranch),
+    "a theme in ANOTHER category is not a drop target — the branch that lacked this test was the bug",
+  );
+  r.ok(
+    /continue;/.test(themeBranch),
+    "...and it falls through to the panel rather than refusing, so the drop means MOVE",
+  );
+  // The pair is what gives the first half meaning: "refused" would satisfy the
+  // check above on its own, and a refusal is not what UAT asked for — they
+  // asked for the note to appear in Weakness, as the select used to do it.
+  r.ok(
+    /kind: "panel", categoryKey: panel/.test(drag),
+    "...and a panel drop is reported as a move to that panel's category",
+  );
+
+  // ================================================================
+  r.section("A vote lands at once (UAT 2026-12-06, item 3)");
+  // ================================================================
+  //
+  // "The upvoting and downvoting latency is too slow. It should be
+  // instantaneous." Two causes, the same two as the drag that waited for a
+  // PATCH in November: nothing was patched optimistically, and the control
+  // disabled itself until the round trip finished, so a second press inside
+  // that window was swallowed in silence.
+  const voteMutation = /const setVote = useMutation\(\{[\s\S]*?\n  \}\);/.exec(board)?.[0] ?? "";
+  r.ok(voteMutation.length > 0, "the vote mutation can be identified");
+  r.ok(
+    /onMutate/.test(voteMutation) && /setQueryData<WeightsResponse>/.test(voteMutation),
+    "a vote patches the cache before the request leaves",
+  );
+  r.ok(
+    /cancelQueries/.test(voteMutation),
+    "...with in-flight reads cancelled, or one landing late overwrites the patch",
+  );
+  r.ok(
+    /ctx\?\.before/.test(voteMutation),
+    "...and rolled back when the server refuses it, so a refused vote cannot stay on the note",
+  );
+  // EVERY FIGURE THE SCREEN SHOWS, not just the one under the thumb. A patch
+  // that moved the total and left the votes-left line to a refetch would show
+  // two numbers disagreeing directly under one another.
+  for (const [field, why] of [
+    ["mine", "the caller's own number"],
+    ["totals", "the note's group total"],
+    ["voters", "how many people are behind that total"],
+    ["spent", "the pool it came out of"],
+    ["participation", "the group's participation denominator"],
+  ]) {
+    r.ok(
+      new RegExp(field).test(voteMutation),
+      `...and it patches ${why}, so no figure on the screen lags behind another`,
+    );
+  }
+  r.ok(
+    /isMutating\(\{ mutationKey: \["factor-weight", workshopId\] \}\) > 1/.test(voteMutation),
+    "only the last of a run of presses reconciles — a mid-flight refetch settles the number backwards",
+  );
+  // The flag that gated the next press is GONE rather than left reading false:
+  // a signal that cannot vary is removed, which is this codebase's own rule.
+  r.ok(
+    !/busy: votingId/.test(board) && !/vote\.busy/.test(note),
+    "...and nothing disables the thumbs while a write is in flight, since there is no longer anything to wait for",
+  );
+
+  // ================================================================
+  r.section("The bin is not beside the thumb (UAT 2026-12-06, item 4)");
+  // ================================================================
+  //
+  // "After upvoting once, the bin icon overlaps with the upvote icon resulting
+  // in a mistake when the Participant may delete the post-it note when he
+  // actually wanted to upvote the second time."
+  //
+  // The second half is the one that made it possible: an element at `opacity-0`
+  // is INVISIBLE AND STILL CLICKABLE, so the bin was a live target over which
+  // the thumbs-up had just grown as the vote count appeared beside it.
+  const binControl = /aria-label=\{`Delete \$\{factor\.title\}`\}[\s\S]*?\/>/.exec(note)?.[0] ?? "";
+  r.ok(binControl.length > 0, "the note's delete control can be identified");
+  r.ok(
+    /pointer-events-none/.test(binControl) && /group-hover:pointer-events-auto/.test(binControl),
+    "an invisible bin is INERT, not merely transparent — a hidden live target is the mis-delete",
+  );
+  r.ok(
+    /focus-visible:pointer-events-auto/.test(binControl),
+    "...and keyboard focus still arms it, so the guard does not remove the control",
+  );
+  // ORDER, measured rather than described: the author chip sits between the
+  // vote control and the bin, so a near-miss on the thumbs-up lands on a label.
+  const footRow =
+    /<div className="flex shrink-0 items-center gap-1">([\s\S]*?)\n          <\/div>/.exec(note)?.[1] ?? "";
+  r.ok(
+    footRow.indexOf("initials(factor.created_by_name)") !== -1 &&
+      footRow.indexOf("initials(factor.created_by_name)") <
+        footRow.indexOf("aria-label={`Delete"),
+    "...and the bin sits past the author chip, so it is no longer adjacent to the thumbs-up",
+    `initials at ${footRow.indexOf("initials(factor.created_by_name)")}, bin at ${footRow.indexOf("aria-label={`Delete")}`,
+  );
+
+  // ================================================================
+  r.section("A theme's number is its notes' votes (UAT 2026-12-06, items 5 and 8)");
+  // ================================================================
+  //
+  // "The Themes top right number still indicates number of notes. Get it to
+  // report the total aggregated vote instead." And item 8: the 1-5 theme rating
+  // is removed, because two priority signals over one decision had no rule for
+  // which won.
+  r.ok(
+    /const themeVoteTotal = useCallback/.test(board),
+    "a theme's figure is the sum of its notes' votes",
+  );
+  r.ok(
+    /applies_to === "factor" && d\.constraint_type === "budget"/.test(board),
+    "...with the weight found by SHAPE, never by the key 'vote'",
+  );
+  r.ok(
+    /voteTotal === null/.test(board),
+    "...and a methodology whose factor weight cannot be summed keeps the note count rather than printing a meaningless total",
+  );
+  // TWO NUMBERS, DIFFERING BY KIND — the rule the TOWS axes already follow. A
+  // note reports PEOPLE; a theme reports the NOTES its total is made of,
+  // because per-note voter counts cannot be summed without counting one person
+  // several times.
+  r.ok(
+    /voteTotal\.value}<\/span>[\s\S]{0,200}\{factors\.length\}/.test(board),
+    "...shown beside the note count, so 8 votes from 3 notes is distinguishable from 8 from 1",
+  );
+  // Item 8: the rating is GONE, and the readout it fed adapted rather than
+  // silently disappearing with it.
+  r.ok(
+    !/ThemeRating/.test(board) && !/renderThemeRating/.test(board),
+    "the 1-5 theme rating is removed from the board altogether, not just hidden from a role",
+  );
+  r.ok(
+    /if \(!themeRoute \|\| !summableFactorWeight\) return undefined;/.test(board),
+    "...and the three-step readout's gate moved onto the signal that survived, rather than being left reading a condition nothing can satisfy",
+  );
+  r.ok(
+    /factorVoteTotals\.get\(id\) \?\? 0\) > 0/.test(board),
+    "...so its Prioritise step counts notes the room has voted on",
+  );
+
+  // ================================================================
+  r.section("Initials are initials (UAT 2026-12-06, item 6)");
+  // ================================================================
+  //
+  // "TI for Tian is not intuitive. DA for Dave is not intuitive." Taking two
+  // characters off the front of one word gives a syllable, not an initial.
+  const authorsSrc = codeOnly(read("src", "lib", "authors.ts"));
+  r.ok(
+    /if \(parts\.length === 1\) return parts\[0\]!\[0\]!\.toUpperCase\(\);/.test(authorsSrc),
+    "one name gives one letter",
+  );
+  r.ok(
+    /parts\[0\]!\[0\]! \+ parts\[parts\.length - 1\]!\[0\]!/.test(authorsSrc),
+    "...and two names still give two, which is the convention everybody reads",
+  );
+  // ONE STATEMENT OF THE RULE. `participants.ts` had its own copy answering "T"
+  // for Tian while the board answered "TI", so the same person was labelled
+  // differently on the roster and on their own notes.
+  const participants = codeOnly(read("src", "lib", "participants.ts"));
+  r.ok(
+    /export \{ authorInitials as initials \} from "\.\/authors"/.test(participants),
+    "...stated once: the roster reads the same function the note does",
+  );
+  r.ok(
+    /authorInitials\(name\)/.test(note),
+    "...and so does the note",
+  );
+  // `created_by_name` coalesces down to the email address in Go, so that case
+  // is real rather than defensive.
+  r.ok(
+    /name\.indexOf\("@"\)/.test(authorsSrc),
+    "an email address is read as a name, since created_by_name falls back to one",
+  );
+
+  // THE REAL FUNCTION, DRIVEN — not its source. `authors.ts` imports nothing,
+  // so node runs the same code the browser does, and these are the cases the
+  // requirement actually named. The source checks above pin HOW it is written
+  // (the rule, stated once); these pin WHAT IT ANSWERS, which is what UAT
+  // reported. A browser probe cannot reach them: no account on dev or
+  // production has a single-word name, so the screen would have shown "DW" for
+  // Dana Whitfield and said nothing about Tian or Dave.
+  const { authorInitials } = await import("../../src/lib/authors.ts");
+  for (const [name, want, why] of [
+    ["Tian", "T", "the reported case: one name, one letter — not the first syllable"],
+    ["Dave", "D", "...and the other one"],
+    ["Tian Yan", "TY", "two names give both initials"],
+    ["Mary Jane Smith", "MS", "...first and last, skipping the middle"],
+    ["  Dave  ", "D", "surrounding space is not a second name"],
+    ["Jean-Luc", "J", "a hyphenated single name is still one name"],
+    ["tehtianyan@example.com", "T", "an email address with no separators"],
+    ["tian.yan@example.com", "TY", "...and one whose local part carries them"],
+    [null, "?", "an unknown author is a question mark, not a guess"],
+    ["", "?", "...and so is an empty name"],
+  ]) {
+    const got = authorInitials(name);
+    r.ok(got === want, `${JSON.stringify(name)} → "${want}": ${why}`, `got "${got}"`);
+  }
 });

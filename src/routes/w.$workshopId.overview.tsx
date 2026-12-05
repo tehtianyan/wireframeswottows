@@ -7,7 +7,7 @@ import { AiInlineActions } from "@/components/methodology/AiInlineActions";
 import { ArchiveWorkshopControl } from "@/components/ArchiveWorkshopControl";
 import { ParticipantsPanel } from "@/components/ParticipantsPanel";
 import { StageList } from "@/components/methodology/StageList";
-import { splitStages } from "@/lib/stages";
+import { splitStages, stageGate } from "@/lib/stages";
 import {
   dashboardApi,
   workshopsApi,
@@ -82,6 +82,12 @@ function WorkshopOverview() {
     workshop.methodology.stages,
     workshop.my_role,
   );
+  // THE SAME GATE THE STAGE HEADER'S STRIP USES (UAT 2026-12-06, item 9).
+  // A participant's overview listed every stage in the flow with its status and
+  // item count, which is the preview of work ahead of the room that the
+  // requirement is about — and the one surface where locking the strip but not
+  // this would have left the whole methodology on display one click away.
+  const gate = stageGate(flowStages, activitiesQuery.data, workshop.my_role);
 
   return (
     <div className="grid-backdrop min-h-[calc(100vh-3.5rem)]">
@@ -197,6 +203,7 @@ function WorkshopOverview() {
             // StageList: every tile used to claim "Not started" over a stage
             // the API was reporting in progress with five notes in it.
             statusKnown={activitiesQuery.isSuccess}
+            locked={gate.locked}
           />
         </section>
 

@@ -5,6 +5,7 @@ import {
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { MAX_FACTOR_TITLE, MIN_NOTE_LINES } from "@/lib/limits";
+import { authorInitials } from "@/lib/authors";
 import { FactorStatePill } from "./FactorCard";
 import type { Factor, FactorCategory } from "@/lib/api";
 
@@ -62,8 +63,13 @@ export interface NoteVote {
   mine: number;
   /** What they have left in this note's pool. */
   remaining: number;
-  /** A write is in flight for this note. */
-  busy: boolean;
+  /**
+   * There is deliberately NO `busy` flag (UAT 2026-12-06, item 3). The board
+   * patches its cache before the request leaves, so the number on the note is
+   * already right and there is nothing for a spinner or a disabled state to
+   * wait for. The field used to gate the next press, which is what made a
+   * second vote vanish.
+   */
   /** Sets this person's allocation to an absolute value, never a delta. */
   onChange: (next: number) => void;
 }
@@ -132,11 +138,8 @@ function useSquareClamp(
 }
 
 function initials(name: string | null | undefined): string {
-  if (!name) return "?";
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return "?";
-  if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase();
-  return (parts[0]![0]! + parts[parts.length - 1]![0]!).toUpperCase();
+  // The rule, and why it is one letter for one name, is in `authorInitials`.
+  return authorInitials(name);
 }
 
 export function StickyNote({
@@ -581,8 +584,22 @@ export function StickyNote({
                 <Lock className="size-2.5" />
               </span>
             )}
-            {score && <ScorePill score={score} tint={tint} />}
-            {vote && <VoteControl vote={vote} />}
+            {/* THE BORDERED SCORE CHIP IS GONE WHERE THERE IS A VOTE CONTROL
+                (UAT 2026-12-06, item 4). It was asked for removed "to make
+                space", and on a 120px tile it was taking a border, two
+                paddings and a background to say one or two digits that the
+                vote control sits right beside.
+                THE GROUP'S FIGURE ITSELF IS NOT REMOVED — it moves INSIDE the
+                control, as plain digits. "Two numbers, never one" is the rule
+                this board, the leaderboard, the report and the TOWS axes all
+                follow, and a note showing only your own votes would read as
+                the room's verdict. Item 5 (a theme's number being the sum of
+                its notes' votes) depends on the same figure.
+                WITH NO VOTE CONTROL the chip stays: a rated register or a
+                maturity score is the only figure on that note, and it needs
+                its scale's label and its own outline to read as a value. */}
+            {score && !vote && <ScorePill score={score} tint={tint} />}
+            {vote && <VoteControl vote={vote} score={score} />}
             {isSaving && <Loader2 className="size-3 animate-spin text-muted-foreground" />}
             {/* THE EXPAND CONTROL LIVES IN THE FOOTER, not under the text,
                 and that placement is load-bearing rather than cosmetic. As
@@ -612,29 +629,42 @@ export function StickyNote({
             )}
           </div>
           <div className="flex shrink-0 items-center gap-1">
-            {/* The bin follows `editable`, which now means "not withdrawn".
-                A note that is part of a THEME is also undeletable — the API
-                refuses it, because `synthesis_factors` cascades and the note
-                would vanish from the theme silently — and that case needs no
-                test here: a themed note is rendered by ThemeStack, which is
-                passed no `onDelete` at all. The control and the rule already
-                agree. */}
-            {editable && onDelete && (
-              <button
-                type="button"
-                onClick={onDelete}
-                aria-label={`Delete ${factor.title}`}
-                className="opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
-              >
-                <Trash2 className="size-3 text-muted-foreground hover:text-destructive" />
-              </button>
-            )}
             <span
               title={factor.created_by_name ?? "Unknown author"}
               className="grid size-5 place-items-center rounded-full border border-border/60 bg-background/60 font-mono text-[9px] font-semibold text-muted-foreground"
             >
               {initials(factor.created_by_name)}
             </span>
+            {/* The bin follows `editable`, which now means "not withdrawn".
+                A note that is part of a THEME is also undeletable — the API
+                refuses it, because `synthesis_factors` cascades and the note
+                would vanish from the theme silently — and that case needs no
+                test here: a themed note is rendered by ThemeStack, which is
+                passed no `onDelete` at all. The control and the rule already
+                agree.
+
+                IT SITS PAST THE INITIALS, AND IT IS INERT UNTIL IT IS VISIBLE
+                (UAT 2026-12-06, item 4). Both halves were the reported
+                mis-delete, and the second is the one that made it possible:
+                an element at `opacity-0` is INVISIBLE AND STILL CLICKABLE, so
+                the bin was a live target over which the thumbs-up had just
+                grown as the vote count appeared beside it. Somebody aiming
+                for their second vote hit a delete they could not see.
+                `pointer-events-none` makes the invisible state inert, and the
+                author chip now sits between the two so a near-miss on the
+                thumbs-up lands on a label rather than on a destructive
+                action. Keyboard focus still reveals and arms it — a button
+                with no pointer events is still focusable. */}
+            {editable && onDelete && (
+              <button
+                type="button"
+                onClick={onDelete}
+                aria-label={`Delete ${factor.title}`}
+                className="pointer-events-none opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100"
+              >
+                <Trash2 className="size-3 text-muted-foreground hover:text-destructive" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -702,8 +732,15 @@ function InsertLine({ tint, where }: { tint: string; where: "before" | "after" }
  * move on, nothing auto-spreads unspent votes, and nobody is held up waiting
  * for a participant who has stepped out. The count is shown; it is not a gate.
  */
-function VoteControl({ vote }: { vote: NoteVote }) {
+function VoteControl({ vote, score }: { vote: NoteVote; score: NoteScore | null | undefined }) {
   const canSpend = vote.remaining > 0;
+  // THE GROUP'S TOTAL, AND HOW MANY PEOPLE ARE BEHIND IT. Drawn here rather
+  // than in a chip of its own since item 4 removed that chip; the rule it
+  // serves is unchanged, and it is the same rule the leaderboard and the
+  // report follow. `perParticipant` false omits the count rather than
+  // claiming "1 voter" about a single agreed rating.
+  const groupVoters = score?.perParticipant && (score?.voters ?? 0) > 0;
+  const denominator = score ? score.contributors || score.voters : 0;
   return (
     <span className="inline-flex shrink-0 items-center gap-0.5">
       <button
@@ -712,7 +749,12 @@ function VoteControl({ vote }: { vote: NoteVote }) {
         // arrow is inert rather than absent — a control that appears and
         // disappears as the number crosses zero is harder to hit than one
         // that is simply dim.
-        disabled={vote.mine <= 0 || vote.busy}
+        //
+        // NOT DISABLED WHILE A WRITE IS IN FLIGHT any more (item 3): the
+        // cache is patched before the request leaves, so there is nothing to
+        // wait for, and the window in which a second press used to be
+        // swallowed was most of what "the latency is too slow" meant.
+        disabled={vote.mine <= 0}
         onClick={() => vote.onChange(vote.mine - 1)}
         title={vote.mine > 0
           ? `Take back one of your ${vote.mine}`
@@ -733,7 +775,7 @@ function VoteControl({ vote }: { vote: NoteVote }) {
       )}
       <button
         type="button"
-        disabled={!canSpend || vote.busy}
+        disabled={!canSpend}
         onClick={() => vote.onChange(vote.mine + 1)}
         title={canSpend
           ? `Add a vote — ${vote.remaining} left in this panel`
@@ -743,6 +785,23 @@ function VoteControl({ vote }: { vote: NoteVote }) {
       >
         <ThumbsUp className="size-3" />
       </button>
+      {/* THE ROOM'S FIGURE, after the controls and in the muted colour, so it
+          cannot be mistaken for your own number between the thumbs. Absent
+          until somebody has voted: a zero on every note during capture is
+          noise that hides the real ones. */}
+      {score && (
+        <span
+          className="ml-0.5 font-mono text-[10px] tabular-nums text-muted-foreground"
+          title={groupVoters
+            ? `${score.name}: ${score.value} from ${score.voters} of ${denominator} ${
+                denominator === 1 ? "person who has" : "people who have"
+              } allocated`
+            : `${score.name}: ${score.value}`}
+        >
+          {score.value}
+          {groupVoters && <>·{score.voters}</>}
+        </span>
+      )}
     </span>
   );
 }

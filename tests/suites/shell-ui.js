@@ -574,9 +574,57 @@ runSuite("shell-ui", async ({ results: r }) => {
   const stageShell = codeOnly(read("src", "components", "methodology", "StageShell.tsx"));
   const presenceSrc = codeOnly(read("src", "lib", "useWorkshopPresence.ts"));
 
+  // REWRITTEN 2026-12-06 (item 2), not renumbered. This asserted a single
+  // `<SessionTimer canControl={isFacilitator}/>`, and item 2 split the clock
+  // from its setter — "the Timer should appear in the top middle bar in big
+  // noticeable numbers for the Participants. For the Facilitators, the Timer
+  // should be easily set to a custom time". A check naming the old component
+  // would have failed a correct change; what holds is the RELATIONSHIP: both
+  // surfaces are on the stage header and only the facilitator gets the setter.
   r.ok(
-    /<SessionTimer canControl=\{isFacilitator\}/.test(stageShell),
-    "the countdown is on the stage header, and only a facilitator gets the control",
+    /<SessionTimerDisplay canControl=\{isFacilitator\}/.test(stageShell) &&
+      /<SessionTimerControl canControl=\{isFacilitator\}/.test(stageShell),
+    "the countdown and its setter are both on the stage header",
+  );
+  r.ok(
+    /if \(!canControl\) return null;/.test(timer),
+    "...and only a facilitator gets the setter",
+  );
+  // THE CLOCK IS BIG, AND IT IS IN THE MIDDLE. Both halves of what was asked
+  // for, and both are rendering decisions no endpoint can show.
+  r.ok(
+    /text-3xl[^"]*md:text-4xl/.test(timer),
+    "...the clock itself is big enough to read across a room, not an 11px chip in the control group",
+  );
+  const headerRow =
+    /md:flex-row md:items-start md:justify-between">([\s\S]*?)SessionTimerControl/.exec(stageShell)?.[1] ?? "";
+  r.ok(
+    headerRow.indexOf("SessionTimerDisplay") !== -1 &&
+      /md:flex-1[\s\S]*SessionTimerDisplay/.test(headerRow),
+    "...and it sits between the stage's name and its controls, which is the 'top middle' asked for",
+  );
+  // IT COSTS THE HEADER NOTHING WHEN IDLE. A reserved gap in the middle of
+  // every stage header would be permanent chrome for a few minutes an exercise.
+  r.ok(
+    /if \(!timer\) return null;/.test(timer),
+    "...and renders nothing at all when no countdown is running",
+  );
+  // A TYPED TIME, which is the second half of item 2: four presets could not
+  // express 90 seconds at all.
+  r.ok(
+    /id="timer-mins"/.test(timer) && /id="timer-secs"/.test(timer),
+    "a custom time can be typed in minutes and seconds, not only chosen from presets",
+  );
+  r.ok(
+    /PRESETS/.test(timer),
+    "...and the presets stay, because they are what a facilitator reaches for most",
+  );
+  // The clamp is applied to the FIGURE, so the button's promise and what starts
+  // cannot disagree — "90" in the seconds box is 59, and a button offering 1:30
+  // that started 1:59 would be the screen lying about itself.
+  r.ok(
+    /Start a \$\{mmss\(typedSeconds\)\} countdown/.test(timer),
+    "...and the Start button names the clamped figure, not the typed text",
   );
   // AN END TIME, NOT A REMAINING COUNT. Counting down on each client from a
   // broadcast "5 minutes" would drift apart and disagree in the room; an
@@ -599,16 +647,24 @@ runSuite("shell-ui", async ({ results: r }) => {
     /time up/.test(timer) && /border-destructive/.test(timer),
     "at zero it says so in words as well as in red — colour alone on a projector is not much to go on",
   );
+  // NARROWED 2026-12-06 (item 2), because the broad word list stopped being
+  // able to tell the claim from its spelling: the custom-time field is a FORM,
+  // so `type="submit"` and `onSubmit` are in the file and matched a pattern
+  // written about submitting the room's WORK. What is asserted is the real
+  // property — the timer triggers nothing on the server and closes no stage.
   r.ok(
-    !/complete|advance|submit|mutate/i.test(timer),
+    !/useMutation|setStageComplete|marked_complete/.test(timer),
     "...and it closes nothing: no stage is marked, nothing is submitted",
   );
   r.ok(
     /window\.clearInterval/.test(timer) && /r === 0 &&/.test(timer),
     "the tick stops at zero rather than firing for the rest of the session",
   );
+  // The same property, now held by the two components jointly (item 2): the
+  // display draws nothing without a countdown, and the setter draws nothing for
+  // anybody who may not start one. Written as one condition before the split.
   r.ok(
-    /if \(!canControl && !timer\) return null/.test(timer),
+    /if \(!timer\) return null;/.test(timer) && /if \(!canControl\) return null;/.test(timer),
     "somebody who cannot start one and has none to watch sees nothing, not an empty control",
   );
   r.ok(

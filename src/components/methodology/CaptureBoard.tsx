@@ -7,10 +7,12 @@ import {
   Grid2x2,
   Layers,
   Loader2,
+  Lock,
   Minus,
   Plus,
   Radio,
   Sparkles,
+  ThumbsUp,
   Users,
   WifiOff,
   X,
@@ -21,10 +23,9 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { cn } from "@/lib/utils";
 import { MAX_FACTOR_TITLE, MAX_OBJECT_TITLE } from "@/lib/limits";
 import { useBoardDrag, type DropTarget } from "@/lib/useBoardDrag";
-import { splitStages, stageGate, synthesisWeightKeys } from "@/lib/stages";
+import { splitStages, stageGate } from "@/lib/stages";
 import { StickyNote, type NoteScore, type NoteVote } from "./StickyNote";
 import { CleanupPanel } from "./CleanupPanel";
-import { ThemeRating } from "./ThemeRating";
 import { useFactorChannel, type ChannelStatus } from "@/lib/useFactorChannel";
 import { useWorkshopPresenceContext } from "@/lib/workshop-presence";
 import { boardColumns } from "@/lib/grid";
@@ -40,6 +41,7 @@ import {
   type Methodology,
   type MethodologyStage,
   type WeightDefinition,
+  type WeightsResponse,
   type WorkObject,
   type WorkshopRole,
 } from "@/lib/api";
@@ -319,16 +321,20 @@ export function CaptureBoard({
    * this way, come back `true` and the board behaves exactly as before — which
    * is what keeps PESTLE and the other six unchanged.
    *
-   * GREYED, NOT HIDDEN. A greyed panel says "not yet", which is information a
-   * participant can act on; a missing panel just raises the question of where
-   * it went, and seeing the four together is most of the point of a SWOT board.
+   * GREYED FOR A FACILITATOR, LOCKED FOR EVERYBODY ELSE (UAT 2026-12-06,
+   * item 9). The grey was right for the person who sets up ahead of the room
+   * and decides when a grid opens, and wrong for a participant, who could read
+   * three grids they cannot act on while the stage is about the fourth. A
+   * padlock says the same "not yet" without the contents. Neither is HIDDEN —
+   * the heading stays, because seeing the shape of the board is most of the
+   * point of a SWOT board. The rule is `seesUnreachedWork` in src/lib/stages.ts.
    */
   const activitiesQuery = useQuery({
     queryKey: ["activities", workshopId],
     queryFn: () => workshopsApi.activities(workshopId),
   });
   const { flow } = splitStages(methodology.stages, myRole);
-  const gate = stageGate(flow, activitiesQuery.data);
+  const gate = stageGate(flow, activitiesQuery.data, myRole);
   const stageForCategory = useMemo(() => {
     const m = new Map<string, string>();
     for (const s of methodology.stages) {
@@ -342,6 +348,19 @@ export function CaptureBoard({
     const stageKey = stageForCategory.get(key);
     if (!stageKey) return true;
     return gate.reached(stageKey);
+  };
+  /**
+   * Is this grid LOCKED for this person, rather than merely not open?
+   *
+   * Asked of the gate, not re-derived from `categoryOpen` and the role: the
+   * strip in StageShell asks the same gate the same question, and the one thing
+   * these two surfaces must not do is disagree about which stages a participant
+   * can see.
+   */
+  const categoryLocked = (key: string) => {
+    const stageKey = stageForCategory.get(key);
+    if (!stageKey) return false;
+    return gate.locked(stageKey);
   };
 
   const canAddTo = (key: string) =>
@@ -409,88 +428,73 @@ export function CaptureBoard({
     enabled: Boolean(themeRoute),
   });
 
-  // ---- Rating a theme: the prioritisation step, on the board ----
+  // ---- A theme's priority is its notes' votes ----
   //
-  // The room groups notes into themes here and then rates those themes, so
-  // capture, theming and prioritisation all happen on one screen per category
-  // instead of across three stages.
+  // THE 1-5 THEME RATING IS GONE (UAT 2026-12-06, item 8). "The Theme Priority
+  // of 1-5 range should be removed altogether (not just from the Facilitator's
+  // view). Instead, the platform prioritizes based on the total votes of the
+  // post-it notes within the Theme."
   //
-  // WHICH WEIGHTS, FROM CONFIG. The keys come from the SYNTHESIZE stage's own
-  // `weights` declaration (src/lib/stages.ts explains why there rather than
-  // here), resolved against the definitions the methodology actually has. A
-  // methodology that declares none gets no rating control and no empty row
-  // where one would have been — which is every methodology but SWOT-TOWS and
-  // Five Forces today.
-  const themeWeights = useMemo(() => {
-    const declared = synthesisWeightKeys(methodology.stages);
-    if (declared.length === 0) return [];
+  // THERE WERE TWO PRIORITY SIGNALS OVER ONE DECISION, which is the shape this
+  // codebase keeps removing. The room allocated votes to notes AND rated the
+  // themes those notes sit in, on the same screen, and nothing said which won
+  // when they disagreed — so a theme of three heavily-voted notes could rank
+  // below a theme nobody had voted on but somebody had rated 5. The TOWS axes
+  // had already resolved it in favour of the votes (a theme's score is the sum
+  // of its notes'), so this makes the board agree with the screen the room
+  // takes its pairings to, rather than inventing a reconciliation rule.
+  //
+  // FOUND BY SHAPE, NEVER BY THE KEY "vote" — the bug `pkg/weights` forbids.
+  // It is also deliberately NOT filtered by `allowed_roles`: this is the
+  // figure a theme DISPLAYS, and an observer who may not vote must still be
+  // able to read what the room decided.
+  const summableFactorWeight: WeightDefinition | null = useMemo(() => {
     const defs = weightsQuery.data?.definitions ?? [];
-    return declared
-      .map((key) => defs.find((d) => d.key === key && d.applies_to === "synthesis"))
-      .filter((d): d is WeightDefinition => Boolean(d));
-  }, [methodology.stages, weightsQuery.data]);
-
-  // The caller's own rating and the group's figure, keyed the same way.
-  const themeRatings = useMemo(() => {
-    const mine = new Map<string, number>();
-    for (const v of weightsQuery.data?.mine ?? []) {
-      if (v.object_kind === "synthesis") mine.set(`${v.weight_key}:${v.object_id}`, v.value);
-    }
-    const totals = new Map<string, { value: number; voters: number }>();
-    for (const t of weightsQuery.data?.totals ?? []) {
-      if (t.object_kind === "synthesis") {
-        totals.set(`${t.weight_key}:${t.object_id}`, { value: t.value, voters: t.voters });
-      }
-    }
-    return { mine, totals };
+    return defs.find((d) => d.applies_to === "factor" && d.constraint_type === "budget") ?? null;
   }, [weightsQuery.data]);
 
-  const rateTheme = useMutation({
-    mutationFn: (v: { themeId: string; weightKey: string; value: number | null }) =>
-      workshopsApi.setWeight(workshopId, themeRoute!, v.themeId, v.weightKey, v.value),
-    // Invalidated rather than patched: the group figure is an aggregate the
-    // server computes, and guessing what an average becomes after one more
-    // rating is how a screen starts disagreeing with the database.
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["weights", workshopId] }),
-    onError: (e: Error) => toast.error(e.message),
-  });
+  /** Every note's group total for that weight, for summing over a theme. */
+  const factorVoteTotals = useMemo(() => {
+    const m = new Map<string, number>();
+    const key = summableFactorWeight?.key;
+    if (!key) return m;
+    for (const t of weightsQuery.data?.totals ?? []) {
+      if (t.weight_key === key) m.set(t.object_id, t.value);
+    }
+    return m;
+  }, [weightsQuery.data, summableFactorWeight]);
 
-  // WHO MAY RATE COMES FROM THE DEFINITION, not from this component's idea of
-  // who participates. SWOT-TOWS allows participants only — the facilitator
-  // decides when rating stops, so their own rating averaged in with the
-  // room's would carry more weight than anybody else's. Five Forces allows
-  // facilitators and analysts and no participants. Both are honoured by
-  // reading `allowed_roles`.
-  const renderThemeRating = useMemo(() => {
-    if (themeWeights.length === 0 || !themeRoute) return undefined;
-    return (theme: WorkObject) => (
-      <>
-        {themeWeights.map((def) => {
-          const k = `${def.key}:${theme.id}`;
-          const total = themeRatings.totals.get(k);
-          const part = weightsQuery.data?.participation?.[def.key];
-          return (
-            <ThemeRating
-              key={def.key}
-              definition={def}
-              mine={themeRatings.mine.get(k)}
-              total={total?.value}
-              voters={total?.voters}
-              contributors={part?.contributors}
-              canRate={def.allowed_roles.includes(myRole)}
-              pending={
-                rateTheme.isPending &&
-                rateTheme.variables?.themeId === theme.id &&
-                rateTheme.variables?.weightKey === def.key
-              }
-              onRate={(value) => rateTheme.mutate({ themeId: theme.id, weightKey: def.key, value })}
-              themeTitle={theme.title ?? "this theme"}
-            />
-          );
-        })}
-      </>
-    );
-  }, [themeWeights, themeRoute, themeRatings, weightsQuery.data, myRole, rateTheme]);
+  /**
+   * A THEME'S NUMBER: the sum of its notes' votes, with the note count beside
+   * it (UAT 2026-12-06, item 5). The header used to show the note count alone,
+   * so a theme of five notes nobody had voted on outranked a theme of two the
+   * room had put eight votes on — the opposite of a priority order.
+   *
+   * TWO NUMBERS, AND THEY DIFFER BY KIND, exactly as the TOWS axes do: a note
+   * reports how many PEOPLE are behind its total, and a theme reports how many
+   * NOTES its total is made of, because per-object voter counts cannot be
+   * summed without counting one person several times.
+   *
+   * ONLY FOR A SUMMABLE WEIGHT. Null for a methodology whose factor weight is a
+   * `single` rating — adding up five 1-to-5 maturity scores produces 19, which
+   * is not a maturity score and not anything else either. Those boards keep the
+   * note count, which is at least true.
+   */
+  // THE WEIGHT'S OWN NAME TRAVELS WITH THE FIGURE. The tooltip first said "8
+  // votes across 3 notes" in plain English, and `board-ui.js` went red on the
+  // literal — correctly: "votes" is SWOT-TOWS's word for this weight, and on a
+  // Capability or Risk board the same control would be naming another
+  // methodology's vocabulary. The name is config, so it comes from config.
+  const themeVoteTotal = useCallback(
+    (members: Factor[]): { value: number; name: string } | null => {
+      if (!summableFactorWeight) return null;
+      return {
+        value: members.reduce((n, f) => n + (factorVoteTotals.get(f.id) ?? 0), 0),
+        name: summableFactorWeight.name,
+      };
+    },
+    [summableFactorWeight, factorVoteTotals],
+  );
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["factors", workshopId] });
   const invalidateThemes = () =>
@@ -758,24 +762,152 @@ export function CaptureBoard({
     return Math.max(0, total - spent);
   };
 
-  const [votingId, setVotingId] = useState<string | null>(null);
+  /**
+   * A VOTE LANDS ON THE SCREEN AT ONCE (UAT 2026-12-06, item 3).
+   *
+   * It used to wait for the PUT and then for the refetch that followed it, so
+   * a thumb took the best part of a second to register — and the control
+   * DISABLED itself for the duration, which is the half that made it feel
+   * broken rather than slow: a second press inside that window was swallowed,
+   * so somebody voting three times on one note got one vote and no
+   * explanation. **The same two causes, in the same order, as the drag that
+   * waited for a PATCH** (2026-11-03), and the same answer.
+   *
+   * THERE IS NO `busy` FLAG ANY MORE. With the cache patched in `onMutate`
+   * the number on the note is already right, so a flag whose only job was to
+   * gate the next press is a signal that can no longer vary usefully — and
+   * this codebase removes those rather than leaving them reading a constant.
+   * The PUT is idempotent and ABSOLUTE (it sends the value, never a delta),
+   * so a double-tapped thumb on a tablet cannot spend twice however the
+   * requests interleave.
+   *
+   * FIVE FIGURES MOVE TOGETHER AND THEY ARE PATCHED IN ONE WRITE: my own
+   * value, the note's total, the note's voter count, the pool I spent from,
+   * and the group's participation. Patching some and refetching the rest
+   * would show a total that disagrees with the votes-left line directly
+   * under it, which on a wall the whole room is looking at is worse than
+   * being slow. Everything is computed FROM THE CACHE inside `onMutate`,
+   * never from a value closed over at render, so a second press that starts
+   * before the first settles builds on what is actually there.
+   */
   const setVote = useMutation({
-    mutationFn: (v: { factorId: string; value: number }) =>
+    // NOT `["vote", …]`. The key is only a namespace for `isMutating` below,
+    // but "vote" is a WEIGHT KEY in this methodology and nothing in the board
+    // may name one — `board-ui.js` asserts that, and it caught this line.
+    mutationKey: ["factor-weight", workshopId],
+    mutationFn: (v: { factorId: string; categoryKey: string; value: number }) =>
       // "factors" is the route segment, and factors have a weights route
       // of their own in Go: chi resolves the static segment first and
       // never falls back to the {kind} wildcard.
       workshopsApi.setWeight(workshopId, "factors", v.factorId, voteDefinition!.key,
         v.value > 0 ? v.value : null),
-    onMutate: (v) => setVotingId(v.factorId),
-    onSettled: () => setVotingId(null),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["weights", workshopId] });
+    onMutate: async (v) => {
+      const key = ["weights", workshopId];
+      // Or an in-flight GET started before this press lands afterwards and
+      // overwrites the patch with the figures from before it.
+      await queryClient.cancelQueries({ queryKey: key });
+      const before = queryClient.getQueryData<WeightsResponse>(key);
+      const def = voteDefinition;
+      if (!before || !def) return { before };
+
+      const mineNow = before.mine.find(
+        (w) => w.weight_key === def.key && w.object_id === v.factorId,
+      )?.value ?? 0;
+      const delta = v.value - mineNow;
+      if (delta === 0) return { before };
+      // Did I hold this note at all, and do I now? That is what the note's
+      // voter count counts — people, not points.
+      const joined = mineNow === 0 && v.value > 0;
+      const left = mineNow > 0 && v.value === 0;
+      // The same question across the whole workshop, for the participation
+      // denominator: my last vote anywhere leaving means one fewer
+      // contributor, and my first means one more.
+      const myTotalBefore = before.mine
+        .filter((w) => w.weight_key === def.key)
+        .reduce((n, w) => n + w.value, 0);
+      const myTotalAfter = myTotalBefore + delta;
+
+      queryClient.setQueryData<WeightsResponse>(key, (old) => {
+        if (!old) return old;
+        const mine = old.mine.filter(
+          (w) => !(w.weight_key === def.key && w.object_id === v.factorId),
+        );
+        if (v.value > 0) {
+          mine.push({
+            weight_key: def.key, object_kind: "factor",
+            object_id: v.factorId, value: v.value,
+          });
+        }
+
+        let found = false;
+        const totals = old.totals.map((t) => {
+          if (t.weight_key !== def.key || t.object_id !== v.factorId) return t;
+          found = true;
+          return {
+            ...t,
+            value: t.value + delta,
+            voters: Math.max(0, t.voters + (joined ? 1 : left ? -1 : 0)),
+          };
+        });
+        // The first vote on a note has no row to patch: the endpoint returns
+        // totals for notes somebody has voted on, and `scores` skips a row
+        // reading 0 from 0. So one is added rather than waiting for the
+        // refetch — which is the whole of the latency being removed.
+        if (!found && v.value > 0) {
+          totals.push({
+            weight_key: def.key, object_id: v.factorId,
+            object_kind: "factor", value: v.value, voters: 1,
+          });
+        }
+
+        const spent = { ...old.spent, [def.key]: Math.max(0, (old.spent[def.key] ?? 0) + delta) };
+        // BOTH SCOPES PATCHED, because the scope is config and the pool the
+        // "3 of 5 left" line reads depends on it. Writing only the one this
+        // methodology happens to use would leave the other stale for the
+        // next methodology that reads it.
+        const perKey = { ...(old.spent_by_category[def.key] ?? {}) };
+        perKey[v.categoryKey] = Math.max(0, (perKey[v.categoryKey] ?? 0) + delta);
+        const spentByCategory = { ...old.spent_by_category, [def.key]: perKey };
+
+        const part = old.participation?.[def.key];
+        const participation = part
+          ? {
+              ...old.participation,
+              [def.key]: {
+                contributors: Math.max(0, part.contributors
+                  + (myTotalBefore === 0 && myTotalAfter > 0 ? 1
+                    : myTotalBefore > 0 && myTotalAfter === 0 ? -1 : 0)),
+                allocated: Math.max(0, part.allocated + delta),
+              },
+            }
+          : old.participation;
+
+        return {
+          ...old, mine, totals, spent,
+          spent_by_category: spentByCategory,
+          ...(participation ? { participation } : {}),
+        };
+      });
+      return { before };
     },
     // THE SERVER'S SENTENCE, NOT ONE COMPOSED HERE. It names which pool is
     // full and how much of it is used, and a client-side "no votes left"
     // would be wrong the moment a facilitator changes the allowance
     // mid-session — which is exactly what b.vii asks them to be able to do.
-    onError: (e: Error) => toast.error(e.message),
+    onError: (e: Error, _v, ctx) => {
+      // ROLLED BACK TO WHAT WAS THERE, so a refused vote does not leave the
+      // note claiming one. Restoring the whole response rather than undoing
+      // the delta keeps the five figures consistent with each other.
+      if (ctx?.before) queryClient.setQueryData(["weights", workshopId], ctx.before);
+      toast.error(e.message);
+    },
+    onSettled: () => {
+      // ONLY THE LAST ONE RECONCILES. Mid-flight invalidation during a run of
+      // quick presses refetches figures the other presses have not reached
+      // yet, so the number would settle backwards in front of the room.
+      if (queryClient.isMutating({ mutationKey: ["factor-weight", workshopId] }) > 1) return;
+      queryClient.invalidateQueries({ queryKey: ["weights", workshopId] });
+    },
   });
 
   /**
@@ -815,8 +947,16 @@ export function CaptureBoard({
     return {
       mine: myVotes.get(f.id) ?? 0,
       remaining: remainingIn(f.category_key),
-      busy: votingId === f.id,
-      onChange: (next: number) => setVote.mutate({ factorId: f.id, value: Math.max(0, next) }),
+      onChange: (next: number) =>
+        setVote.mutate({
+          factorId: f.id,
+          // The pool the vote comes out of. Passed rather than looked up in
+          // the mutation, because by the time it runs the note may have been
+          // dragged to another panel — the vote belongs to the pool it was
+          // cast from.
+          categoryKey: f.category_key,
+          value: Math.max(0, next),
+        }),
     };
   };
 
@@ -939,8 +1079,15 @@ export function CaptureBoard({
   // Absent unless the methodology can actually do all three here, so a board
   // with no synthesize stage or no theme weight shows no step it cannot offer
   // rather than one permanently stuck at zero.
+  //
+  // THE THIRD STEP COUNTS VOTES NOW, NOT THEME RATINGS (item 8). The gate moved
+  // with it: it was "the methodology declares a theme weight", which after item
+  // 8 is nothing, so leaving it would have deleted the readout silently rather
+  // than adapting it. A board with no budgeted factor weight still shows no
+  // Prioritise step, which is the same rule stated against the signal that
+  // survived.
   const flowSteps = useMemo((): FlowStep[] | undefined => {
-    if (!themeRoute || themeWeights.length === 0) return undefined;
+    if (!themeRoute || !summableFactorWeight) return undefined;
     const blocks = blocksFor(focusedKey);
     // DISTINCT notes OF THIS CATEGORY, which is not the same as the number the
     // panel draws, for two reasons that both inflate a naive count:
@@ -965,20 +1112,22 @@ export function CaptureBoard({
     }
     const notes = seen.size;
     const stacks = blocks.filter((b) => b.kind === "theme");
-    const key = themeWeights[0]!.key;
-    const rated = stacks.filter(
-      (b) => b.kind === "theme" && themeRatings.totals.has(`${key}:${b.theme.id}`),
-    ).length;
+    // HOW MANY OF THIS CATEGORY'S NOTES THE ROOM HAS VOTED ON. Counted over
+    // the same id set as the Capture step above, so the two cannot disagree
+    // about what is on this panel, and over the notes rather than the themes:
+    // votes are cast on notes, and a theme's figure is derived from them.
+    let voted = 0;
+    for (const id of seen) if ((factorVoteTotals.get(id) ?? 0) > 0) voted += 1;
     return [
       { label: "Capture", detail: String(notes), reached: notes > 0 },
       { label: "Theme", detail: String(stacks.length), reached: stacks.length > 0 },
       {
         label: "Prioritise",
-        detail: stacks.length ? `${rated}/${stacks.length}` : "0",
-        reached: rated > 0,
+        detail: notes ? `${voted}/${notes}` : "0",
+        reached: voted > 0,
       },
     ];
-  }, [themeRoute, themeWeights, blocksFor, focusedKey, themeRatings]);
+  }, [themeRoute, summableFactorWeight, blocksFor, focusedKey, factorVoteTotals]);
 
   /** The flat id order a reorder sends: every note in the category, in view order. */
   const flatOrder = useCallback(
@@ -1492,13 +1641,9 @@ export function CaptureBoard({
             focused={category.key === focusedKey}
             blocks={blocksFor(category.key)}
             count={(byCategory.get(category.key) ?? []).length}
-            categories={methodology.factor_categories}
             selected={selected}
             selecting={selecting}
             onToggleSelect={toggleSelected}
-            movable={(byCategory.get(category.key) ?? []).filter(
-              (f) => f.state !== "archived",
-            )}
             scores={scores}
             canAdd={canAddTo(category.key)}
             canMove={contributor}
@@ -1507,6 +1652,7 @@ export function CaptureBoard({
             heldBy={heldBy}
             onHoldChange={onHoldChange}
             open={categoryOpen(category.key)}
+            locked={categoryLocked(category.key)}
             voteFor={voteFor}
             {...(voteDefinition
               ? { voteState: { name: voteDefinition.name, remaining: remainingIn(category.key),
@@ -1526,7 +1672,7 @@ export function CaptureBoard({
               category.key === focusedKey && aiSlot && assistantAvailable
                 ? { assist: aiSlot }
                 : {})}
-            {...(renderThemeRating ? { renderThemeRating } : {})}
+            themeVoteTotal={themeVoteTotal}
             drag={dragging.drag}
             target={dragging.target}
             onDragHandle={(f, e, el) =>
@@ -1548,7 +1694,6 @@ export function CaptureBoard({
             onAdd={(title) => createFactor.mutate({ categoryKey: category.key, title })}
             onSave={(id, input) => updateFactor.mutate({ id, ...input })}
             onDelete={(id) => deleteFactor.mutate(id)}
-            onMoveTo={(factorId, categoryKey) => moveTo([factorId], categoryKey)}
             onRemoveFromTheme={(themeId, factorId) => {
               // THE × TAKES THE LAST NOTE OUT TOO, and the theme goes with it.
               // It used to refuse and point at the Synthesis stage, which is
@@ -2172,8 +2317,6 @@ function Quadrant({
   focused,
   blocks,
   count,
-  categories,
-  movable,
   scores,
   canAdd,
   canMove,
@@ -2182,6 +2325,7 @@ function Quadrant({
   heldBy,
   onHoldChange,
   open,
+  locked,
   voteFor,
   voteState,
   assist,
@@ -2194,10 +2338,9 @@ function Quadrant({
   onAdd,
   onSave,
   onDelete,
-  onMoveTo,
   onRemoveFromTheme,
   onRenameTheme,
-  renderThemeRating,
+  themeVoteTotal,
   savingId,
   deletingId,
 }: {
@@ -2206,8 +2349,6 @@ function Quadrant({
   focused: boolean;
   blocks: Block[];
   count: number;
-  categories: FactorCategory[];
-  movable: Factor[];
   scores: Map<string, NoteScore>;
   canAdd: boolean;
   canMove: boolean;
@@ -2237,6 +2378,18 @@ function Quadrant({
    * is honest to show what is there.
    */
   open: boolean;
+  /**
+   * Not open AND not this person's to see ahead of the room (UAT 2026-12-06,
+   * item 9). Draws a padlock and the word "Locked" in place of the guidance,
+   * the notes and the composer. The heading stays.
+   *
+   * SEPARATE FROM `open` BECAUSE THEY ARE DIFFERENT FACTS. `open` is about the
+   * SESSION — has the room got here — and is the same answer for everybody;
+   * this is about the PERSON. Folding them into one boolean would have made a
+   * facilitator's grey panel unreachable, and that panel is how they see what
+   * is in a grid before opening it.
+   */
+  locked: boolean;
   /** Which notes are picked out for a bulk action. */
   selected: Set<string>;
   /** Selection mode: a tap selects rather than opening the editor. */
@@ -2245,19 +2398,18 @@ function Quadrant({
   /** The stage's assistant, offered from this panel's composer. */
   assist?: ReactNode;
   /**
-   * The rating row for one theme, as a node. Passed down rather than
-   * reassembled here for the same reason `assist` is: the weights, who may set
-   * them and the mutation all belong to the board, and a panel that built its
-   * own would be a second place for the rules to drift.
+   * A theme's aggregated vote, or null when the methodology's factor weight is
+   * not summable. Passed down rather than computed here for the same reason
+   * `assist` is: the weight definitions belong to the board, and a panel that
+   * found its own would be a second place for the shape rule to drift.
    */
-  renderThemeRating?: (theme: WorkObject) => ReactNode;
+  themeVoteTotal: (members: Factor[]) => { value: number; name: string } | null;
   drag: { factorId: string; categoryKey: string } | null;
   target: DropTarget | null;
   onDragHandle: (f: Factor, e: React.PointerEvent, el: HTMLElement) => void;
   onAdd: (title: string) => void;
   onSave: (id: string, input: { title: string; description: string }) => void;
   onDelete: (id: string) => void;
-  onMoveTo: (factorId: string, categoryKey: string) => void;
   onRemoveFromTheme: (themeId: string, factorId: string) => void;
   /** Renames a theme from the board itself (UAT a.vii). */
   onRenameTheme: (themeId: string, title: string) => void;
@@ -2281,13 +2433,19 @@ function Quadrant({
       // drag over this panel falls through exactly as it does over the header.
       {...(open ? { "data-panel-category": category.key } : {})}
       data-panel-open={open ? "true" : "false"}
+      data-panel-locked={locked ? "true" : undefined}
       aria-disabled={open ? undefined : true}
       className={cn(
         "console-panel flex flex-col transition-[box-shadow,border-color] duration-150",
         // GREYED, NOT HIDDEN — see the prop's note. `pointer-events-none` on
         // the CONTENT rather than the section, further down, so the panel can
         // still be read and its heading still says which category it is.
-        !open && "opacity-50",
+        //
+        // A LOCKED PANEL IS NOT DIMMED AS WELL (item 9). Two signals for one
+        // state reads as two problems, and the padlock is the clearer of them;
+        // dimming a panel whose whole content is the word "Locked" only makes
+        // that word harder to read.
+        !open && !locked && "opacity-50",
         // SCROLLS INSIDE ITSELF, so every panel stays on screen however much
         // is on the wall. The height is capped rather than fixed: a panel with
         // three notes does not reserve space for thirty.
@@ -2337,14 +2495,58 @@ function Quadrant({
           )}
         </div>
         <div className="flex items-center gap-1.5">
+          {/* THE COUNT GOES WITH THE CONTENTS (item 9). "Locked · 5" would
+              tell a participant how many notes are behind the padlock, which
+              is the content being withheld, reported as a number instead. */}
           {/* An observer or an executive viewer gets no composer, so without
               this the assistant would have vanished for them when it moved
               into the composer — a silent loss rather than a decision. */}
           {assist && !canAdd && <AssistButton assist={assist} category={category} />}
-          <span className="font-mono text-[10px] tabular-nums text-muted-foreground">{count}</span>
+          {/* THE PADLOCK, WITHOUT THE WORD. The body below says "Locked"; a
+              header chip saying it too drew "WeaknessLockedLocked", which a
+              probe caught by printing the panel's own text. The icon's job
+              here is to replace the COUNT — the count is the content being
+              withheld, reported as a number. */}
+          {locked ? (
+            <Lock className="size-3 text-muted-foreground" aria-hidden="true" />
+          ) : (
+            <span className="font-mono text-[10px] tabular-nums text-muted-foreground">{count}</span>
+          )}
         </div>
       </div>
 
+      {/* LOCKED: THE PADLOCK AND THE WORD, AND NOTHING ELSE (UAT 2026-12-06,
+          item 9).
+
+          ONE CONDITION WITHHOLDS THE WHOLE OF A GRID'S CONTENTS. The guidance,
+          the status banner, the notes, the votes-left line and the composer are
+          all below this point, and they are wrapped in a single `!locked`
+          rather than each carrying its own test — so the next control added to
+          this panel is withheld too, by construction. Five separate `&&
+          !locked`s would be five chances to forget the fifth, which is the
+          "rendered and wired to nothing" shape from the other side.
+
+          THE HEADING ABOVE STAYS. A methodology's shape is not a secret, and
+          "Weaknesses, Locked" is the same signpost the three-step readout is —
+          it says what is coming without inviting work ahead of the room. */}
+      {locked && (
+        <div className="flex min-h-[7rem] flex-1 flex-col items-center justify-center gap-1.5 px-3 py-6 text-center">
+          <Lock className="size-5 text-muted-foreground" />
+          <p className="font-mono text-[11px] uppercase tracking-wider text-muted-foreground">
+            Locked
+          </p>
+          {/* WHY, NOT JUST THAT. A padlock on its own reads as "you are not
+              allowed", which is not what this is: nothing is being withheld
+              from them personally, the room simply has not got here. The same
+              argument as saying "time up" in words beside the red clock. */}
+          <p className="text-xs leading-snug text-muted-foreground">
+            Opens when the facilitator closes the stage before it.
+          </p>
+        </div>
+      )}
+
+      {!locked && (
+      <>
       {/* EVERY PANEL CARRIES ITS OWN GUIDANCE (2026-11-07).
           It was gated on `focused`, so on stage 1 only Strengths said what it
           was for and the other three were four coloured boxes — yet a
@@ -2469,7 +2671,7 @@ function Quadrant({
                   onSave={onSave}
                   onRemove={(factorId) => onRemoveFromTheme(block.theme.id, factorId)}
                   onRename={onRenameTheme}
-                  rating={renderThemeRating?.(block.theme)}
+                  voteTotal={themeVoteTotal(block.factors)}
                   savingId={savingId}
                 />
               </div>
@@ -2509,40 +2711,19 @@ function Quadrant({
               {voteState.remaining === 0 && " — you have finished this panel"}
             </p>
           )}
-          {/* Keyboard equivalent of dragging, so recategorising is not mouse-only. */}
-          {/* The keyboard route into a panel has to follow the same rule as
-              the drag, or the gate is a mouse-only affordance — which is
-              the shape of a control that works but cannot be seen, in
-              reverse. */}
-          {open && canMove && movable.length > 0 && (
-            <div className="border-t border-border/60 px-3 py-1.5">
-              <label className="sr-only" htmlFor={`move-${category.key}`}>
-                Move a note out of {category.name}
-              </label>
-              <select
-                id={`move-${category.key}`}
-                defaultValue=""
-                onChange={(e) => {
-                  const [id, key] = e.target.value.split("|");
-                  if (id && key) onMoveTo(id, key);
-                  e.currentTarget.value = "";
-                }}
-                className="w-full bg-transparent font-mono text-[10px] text-muted-foreground outline-none"
-              >
-                <option value="">Move a note to…</option>
-                {movable.flatMap((f) =>
-                  categories
-                    .filter((c) => c.key !== category.key)
-                    .map((c) => (
-                      <option key={`${f.id}|${c.key}`} value={`${f.id}|${c.key}`}>
-                        {f.title.slice(0, 28)} → {c.name}
-                      </option>
-                    )),
-                )}
-              </select>
-            </div>
-          )}
+          {/* THE "MOVE A NOTE TO…" SELECT IS GONE (UAT 2026-12-06, item 1).
+              It was the keyboard equivalent of dragging a note between
+              panels, and the user asked for it removed: the drag now does
+              the job, and on a wall of a hundred notes the select listed
+              every note against every other category — notes × categories
+              options, which is not a control anybody reads.
 
+              THE ACCESSIBILITY LOSS IS REAL AND IS FLAGGED, NOT HIDDEN.
+              Recategorising is now pointer-only; there is no keyboard route
+              into another panel. That is the user's call, taken explicitly.
+              If it comes back it should come back as a per-NOTE control
+              (a menu on the note being moved, listing categories only), not
+              as a per-panel list of every pairing. */}
           {canAdd && (
           <form
             onSubmit={(e) => {
@@ -2589,6 +2770,8 @@ function Quadrant({
           )}
         </div>
       </div>
+      </>
+      )}
     </section>
   );
 }
@@ -2623,7 +2806,7 @@ function ThemeStack({
   onSave,
   onRemove,
   onRename,
-  rating,
+  voteTotal,
   savingId,
 }: {
   theme: WorkObject;
@@ -2638,8 +2821,12 @@ function ThemeStack({
   /** Same control as on a loose note: being in a theme does not change the vote. */
   voteFor: (f: Factor) => NoteVote | null;
   canEdit: boolean;
-  /** The group's rating of this theme, when the methodology declares one. */
-  rating?: ReactNode;
+  /**
+   * The sum of this theme's notes' votes — its priority (item 8). Null when
+   * the methodology's factor weight cannot meaningfully be added up, in which
+   * case the header falls back to the note count.
+   */
+  voteTotal: { value: number; name: string } | null;
   /** Whether a note can be lifted back OUT of this stack. */
   canMove: boolean;
   isTarget: boolean;
@@ -2740,14 +2927,34 @@ function ThemeStack({
             </span>
           )}
         </div>
-        <span className="shrink-0 font-mono text-[10px] tabular-nums text-muted-foreground">
-          {factors.length}
+        {/* THE THEME'S PRIORITY IS THE SUM OF ITS NOTES' VOTES (item 5).
+            It used to be the note count, so the biggest pile outranked the
+            one the room had actually voted for — and on a wall where this is
+            the only figure a theme carries, that is the number somebody reads
+            off the screen and acts on.
+            THE NOTE COUNT IS STILL THERE, as the second of the two numbers:
+            "8 from 3 notes" is a different finding from "8 from 1". It cannot
+            be the voter count, which is what a NOTE reports — summing per-note
+            voters would count one person once per note they voted on. */}
+        <span
+          className="shrink-0 font-mono text-[10px] tabular-nums text-muted-foreground"
+          title={voteTotal === null
+            ? `${factors.length} ${factors.length === 1 ? "note" : "notes"}`
+            : `${voteTotal.name}: ${voteTotal.value} across ${factors.length} ${
+                factors.length === 1 ? "note" : "notes"
+              }`}
+        >
+          {voteTotal === null ? (
+            factors.length
+          ) : (
+            <>
+              <ThumbsUp className="mr-0.5 inline size-2.5 align-[-1px]" />
+              <span className="font-semibold text-foreground">{voteTotal.value}</span>
+              <span className="ml-1">· {factors.length}</span>
+            </>
+          )}
         </span>
       </div>
-
-      {/* The rating sits with the theme's NAME, above its notes, because it is
-          a judgement about the group and not about any one note in it. */}
-      {rating}
 
       {/* THE SAME TRACK SIZE AS THE WALL OUTSIDE. `grid-cols-2` made a note
           inside a theme bigger than a note beside it — the theme spans the

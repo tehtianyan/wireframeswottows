@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Check, CircleDot, Loader2, RotateCcw } from "lucide-react";
+import { Check, CircleDot, Loader2, Lock, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { stageAsideFromFlow, RENDERABLE_STAGE_TYPES } from "@/lib/stages";
@@ -69,6 +69,7 @@ export function StageList({
   readOnly = false,
   markAside = true,
   statusKnown = true,
+  locked,
 }: {
   workshopId: string;
   /** Already filtered to what this role may see, by the caller. */
@@ -103,6 +104,16 @@ export function StageList({
    * has the answer says nothing extra.
    */
   statusKnown?: boolean;
+  /**
+   * Which stages are shut rather than merely unreached (UAT 2026-12-06,
+   * item 9). Absent means none are, which is the right default for a caller
+   * that has no gate — the same reasoning as `stageGate`'s optional role.
+   *
+   * PASSED IN, NOT COMPUTED HERE. The strip on the stage header asks the same
+   * gate the same question, and the one thing those two surfaces must not do
+   * is disagree about which stages a participant can open.
+   */
+  locked?: (stageKey: string) => boolean;
 }) {
   const queryClient = useQueryClient();
 
@@ -137,6 +148,48 @@ export function StageList({
         const renderable = RENDERABLE_STAGE_TYPES.has(stage.stage_type);
         const pending =
           setComplete.isPending && setComplete.variables?.stageKey === stage.key;
+
+        // LOCKED: THE NUMBER, A PADLOCK AND THE WORD (item 9). The name, the
+        // status and the item count are all withheld — a tile reading
+        // "Weakness Discovery · 3 items" is the preview of work ahead of the
+        // room that this requirement is about, and the count is the content
+        // reported as a number. The sequence number stays, so the shape of the
+        // flow and where you are in it are still legible; the name stays in
+        // the tooltip, because somebody asking "what is stage 3?" is not the
+        // problem.
+        if (locked?.(stage.key)) {
+          return (
+            <div
+              key={stage.key}
+              data-stage-locked="true"
+              title={`${stage.name} — locked until the facilitator closes the stage before it`}
+              aria-disabled="true"
+              className={cn(
+                "flex min-w-0 items-start gap-2 rounded border border-dashed border-border/60 px-2.5 py-2",
+                "cursor-not-allowed text-muted-foreground/70",
+              )}
+            >
+              <span className="min-w-0 flex-1">
+                <span className="flex items-baseline gap-1.5">
+                  <span className="font-mono text-[11px] tabular-nums opacity-70">
+                    {stage.sequence_number}
+                  </span>
+                  <span className="min-w-0 text-xs font-medium leading-snug">Locked</span>
+                </span>
+                {/* THE PADLOCK ALONE on the line where the status would be.
+                    It read "Locked / not open yet" — the same thing twice,
+                    which a probe caught by printing the tile's text. The line
+                    keeps its height so a locked tile is the same size as the
+                    rest; it is a grid of 1fr rows and a short tile would make
+                    every row short. */}
+                <span className="mt-0.5 flex items-center gap-1 font-mono text-[10px]">
+                  <Lock className="size-3 shrink-0" aria-hidden="true" />
+                </span>
+              </span>
+              <span className="sr-only">{stage.name}, locked</span>
+            </div>
+          );
+        }
 
         return (
           <div

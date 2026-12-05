@@ -55,15 +55,12 @@ export function removeParticipant(workshopId: string, userId: string) {
   return participantsApi.revoke(workshopId, userId);
 }
 
-export function initials(name: string) {
-  return name
-    .split(/\s+/)
-    .map((n) => n[0])
-    .filter(Boolean)
-    .join("")
-    .slice(0, 2)
-    .toUpperCase();
-}
+/**
+ * Re-exported, not reimplemented. This file had its own copy, and the two
+ * disagreed: it answered "T" for Tian where the capture board answered "TI".
+ * See `authorInitials` for the rule and why it is stated once.
+ */
+export { authorInitials as initials } from "./authors";
 
 export const roleLabels: Record<ParticipantRole, string> = {
   participant: "Participant",

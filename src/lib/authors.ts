@@ -69,3 +69,44 @@ export function authorTint(
   const token = userId ? colours.get(userId) : undefined;
   return token ? `var(${token})` : "var(--border-strong)";
 }
+
+/**
+ * ONE NAME IS ONE LETTER (UAT 2026-12-06, item 6).
+ *
+ * "TI for Tian is not intuitive. DA for Dave is not intuitive." Exactly so:
+ * initials are the first letters of a person's NAMES, so a single name has one
+ * of them. Taking two characters off the front of one word produces a syllable,
+ * not an initial — and a syllable reads as a word fragment, which is why "TI"
+ * and "DA" do not resolve to anybody. Two names still give two letters, which
+ * is the convention everybody already reads.
+ *
+ * THERE IS NOW ONE STATEMENT OF THIS RULE, which is the other half of the fix.
+ * `participants.ts` had its own copy that answered "T" for Tian while the board
+ * answered "TI", so the same person was labelled differently on the roster and
+ * on their own notes — the shape this codebase keeps finding, where two places
+ * answer one question and drift.
+ *
+ * AN EMAIL ADDRESS IS A LEGITIMATE VALUE HERE. `factors.created_by_name`
+ * coalesces down to `p.email` when a profile carries no name at all, so the
+ * domain is dropped and the local part's separators are read as name
+ * boundaries: `tian.yan@example.com` is "TY" and `tehtianyan@example.com` is
+ * "T". Whitespace is the only separator for a real name — splitting on the
+ * hyphen too would make "Jean-Luc" into "JL", which is the two-letters-from-one-
+ * name problem again wearing a hyphen.
+ *
+ * A COLLISION IS ACCEPTED, DELIBERATELY. Tian and Tom are both "T", and that is
+ * fine here: the initials are not the identifying signal on a note — the
+ * author's colour is (see the head of this file) — the full name is in the
+ * title attribute, and a wrong-looking two-letter label is worse than a
+ * truthful one-letter one.
+ */
+export function authorInitials(name: string | null | undefined): string {
+  if (!name) return "?";
+  const at = name.indexOf("@");
+  const plain = at > 0 ? name.slice(0, at) : name;
+  const parts = (at > 0 ? plain.split(/[._-]+/) : plain.trim().split(/\s+/))
+    .filter(Boolean);
+  if (parts.length === 0) return "?";
+  if (parts.length === 1) return parts[0]![0]!.toUpperCase();
+  return (parts[0]![0]! + parts[parts.length - 1]![0]!).toUpperCase();
+}

@@ -1,15 +1,15 @@
 import { useState, type ReactNode } from "react";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { CheckCircle2, ChevronDown, LayoutPanelLeft, RotateCcw, Users } from "lucide-react";
+import { CheckCircle2, ChevronDown, LayoutPanelLeft, Lock, RotateCcw, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { splitStages, stageAsideFromFlow, stageGate } from "@/lib/stages";
 import { workshopsApi } from "@/lib/api";
 import { BuildBadge } from "@/components/workshop-ui";
 import { DrawerLink } from "@/components/DrawerLink";
 import { ParticipantsPanel } from "@/components/ParticipantsPanel";
-import { SessionTimer } from "./SessionTimer";
+import { SessionTimerControl, SessionTimerDisplay } from "./SessionTimer";
 import type { Activity, FactorCategory, MethodologyStage, WorkshopDetail } from "@/lib/api";
 
 // The wrapper every wireframe workspace (§1-10) repeats identically: Activity
@@ -71,12 +71,17 @@ export function StageShell({
     queryKey: ["activities", workshop.id],
     queryFn: () => workshopsApi.activities(workshop.id),
   });
-  const gate = stageGate(flow, activitiesQuery.data);
+  // THE ROLE DECIDES WHETHER WORK AHEAD IS OPEN OR LOCKED (item 9). Nine of the
+  // demo workshop's ten stages have content, so a participant's strip listed
+  // nearly the whole methodology — every one of them a live link into a stage
+  // the room had not reached.
+  const gate = stageGate(flow, activitiesQuery.data, workshop.my_role);
   const here = (activitiesQuery.data ?? []).find((a) => a.stage_key === stage.key);
   const isFacilitator = workshop.my_role === "facilitator";
   const frozen = workshop.status === "archived";
 
   const qc = useQueryClient();
+  const navigate = useNavigate();
   const setComplete = useMutation({
     mutationFn: (complete: boolean) =>
       workshopsApi.setStageComplete(workshop.id, stage.key, complete),
@@ -99,6 +104,23 @@ export function StageShell({
             : `${stage.name} closed. That is the last stage in the flow.`
           : `${stage.name} reopened.`,
       );
+      // MARKING COMPLETE TAKES THE ROOM TO THE NEXT STAGE (UAT 2026-12-06,
+      // item 7). It already opened that stage and already said so in a toast,
+      // and then left everybody looking at the one just closed — so the
+      // facilitator's next move was always to go and find it in the strip,
+      // mid-session, with the room watching. The action's whole purpose is
+      // "we have finished with strengths, on to weaknesses".
+      //
+      // ONLY ON CLOSING, AND ONLY WHEN THERE IS A NEXT STAGE. Reopening is a
+      // correction — a facilitator reopening this stage wants to be ON it, so
+      // navigating away would undo the reason they pressed it. And the last
+      // stage in the flow has nowhere to go; there is no next screen to invent.
+      if (complete && nextUp) {
+        void navigate({
+          to: "/w/$workshopId/stage/$stageKey",
+          params: { workshopId: workshop.id, stageKey: nextUp.key },
+        });
+      }
     },
     onError: (e: Error) => toast.error(e.message),
   });
@@ -121,7 +143,7 @@ export function StageShell({
           style={accentStyle}
         >
           <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
-            <div className="min-w-0">
+            <div className="min-w-0 md:flex-1">
               <div className="flex items-center gap-2">
                 {category && (
                   <span
@@ -182,11 +204,31 @@ export function StageShell({
                 ))}
             </div>
 
+            {/* THE COUNTDOWN, IN THE MIDDLE OF THE HEADER (UAT 2026-12-06,
+                item 2). "The Timer should appear in the top middle bar in big
+                noticeable numbers for the Participants."
+
+                IT RENDERS NOTHING WHEN NO COUNTDOWN IS RUNNING, so this slot
+                costs the header no height the rest of the time — a reserved gap
+                in the middle of every stage header would be chrome for a
+                feature in use for a few minutes an exercise. The flanking
+                groups are `flex-1` / `shrink-0`, so the clock sits between the
+                stage's name and its controls without either having to make room
+                for it in advance.
+
+                ABOVE EVERYTHING ON A PHONE (`order-first`), where the row
+                stacks: the clock is what the room is watching, and below the
+                names and the control buttons it would be off the bottom of a
+                tablet held in portrait. */}
+            <div className="order-first flex justify-center md:order-none md:self-center">
+              <SessionTimerDisplay canControl={isFacilitator} />
+            </div>
+
             {/* The stage's own controls. Review Mode is available on every
                 workspace per the wireframe spec, and the assistant is now
                 offered the same way, so both belong to the shell rather than to
                 any one stage. */}
-            <div className="flex shrink-0 items-center gap-2 self-start">
+            <div className="flex shrink-0 items-center gap-2 self-start md:flex-1 md:justify-end">
               {/* THE WAY OUT TO THE OVERVIEW, AS A CONTROL (UAT 2026-11-14).
                   The workshop's name above is a link and has been since the
                   redirect into stage 1 landed, but it reads as a breadcrumb —
@@ -237,12 +279,14 @@ export function StageShell({
                 />
               </DrawerLink>
 
-              {/* THE COUNTDOWN (UAT a.iii). On the stage header, because the
-                  stage is what is being timed and the header is the one strip
-                  that is on screen whatever the room is doing. A facilitator
-                  gets the control; everybody else gets the clock, and sees
-                  nothing at all when there is no countdown running. */}
-              <SessionTimer canControl={isFacilitator} />
+              {/* THE COUNTDOWN'S CONTROL (UAT a.iii, item 2). On the stage
+                  header, because the stage is what is being timed and the
+                  header is the one strip that is on screen whatever the room is
+                  doing. The facilitator gets the setter HERE, beside the other
+                  controls; the clock itself is centred above, because it is for
+                  everybody and has to be legible across a room. It renders
+                  nothing for anybody else. */}
+              <SessionTimerControl canControl={isFacilitator} />
               {assistant}
 
               {/* MARK COMPLETE — the one control behind stage gating.
@@ -314,6 +358,38 @@ export function StageShell({
               const done = Boolean(
                 (activitiesQuery.data ?? []).find((a) => a.stage_key === s.key)?.marked_complete,
               );
+              // A STAGE THE ROOM HAS NOT REACHED IS SHUT, NOT DIM (UAT
+              // 2026-12-06, item 9). The stage you are ON is never locked — a
+              // facilitator can send somebody to one with a URL, and a strip
+              // with nothing highlighted and no way back is the worst of both
+              // (the same exemption `navStages` already makes).
+              const shut = gate.locked(s.key) && s.key !== stage.key;
+              if (shut) {
+                return (
+                  // A SPAN, NOT A DISABLED LINK. There is no `disabled` on an
+                  // anchor, and the `pointer-events-none` trick leaves it in
+                  // the tab order announcing itself as a link to a page it
+                  // will not open — which is the invisible-live-target bug
+                  // from the other direction.
+                  <span
+                    key={s.key}
+                    data-stage-locked="true"
+                    title={`${s.name} — locked until the facilitator closes the stage before it`}
+                    aria-disabled="true"
+                    className="inline-flex cursor-not-allowed items-center gap-1 rounded border border-dashed border-border/60 px-2 py-1 font-mono text-[10px] uppercase tracking-wider text-muted-foreground/70"
+                  >
+                    <Lock className="size-3 shrink-0" aria-hidden="true" />
+                    {s.sequence_number}. Locked
+                    {/* The NAME is withheld from the tile and kept in the
+                        tooltip. "Locked" is what the requirement asked to
+                        read, and the number keeps the room's map intact —
+                        a participant can see there are five stages and which
+                        one they are on without being shown what is in the
+                        ones ahead. */}
+                    <span className="sr-only">{s.name}, locked</span>
+                  </span>
+                );
+              }
               return (
                 <Link
                   key={s.key}
